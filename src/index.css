@@ -1,0 +1,163 @@
+@import "tailwindcss";
+
+/* Self-hosted brand webfonts (latin + latin-ext subsets, variable weight). */
+@font-face {
+  font-family: "Instrument Sans";
+  font-style: normal;
+  font-weight: 400 700;
+  font-stretch: 100%;
+  font-display: swap;
+  src: url("/fonts/instrument-sans-latin-ext.woff2") format("woff2");
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304,
+    U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4,
+    U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+
+@font-face {
+  font-family: "Instrument Sans";
+  font-style: normal;
+  font-weight: 400 700;
+  font-stretch: 100%;
+  font-display: swap;
+  src: url("/fonts/instrument-sans-latin.woff2") format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC,
+    U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215,
+    U+FEFF, U+FFFD;
+}
+
+@font-face {
+  font-family: "Newsreader";
+  font-style: normal;
+  font-weight: 400 600;
+  font-display: swap;
+  src: url("/fonts/newsreader-latin-ext.woff2") format("woff2");
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304,
+    U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4,
+    U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+
+@font-face {
+  font-family: "Newsreader";
+  font-style: normal;
+  font-weight: 400 600;
+  font-display: swap;
+  src: url("/fonts/newsreader-latin.woff2") format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC,
+    U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215,
+    U+FEFF, U+FFFD;
+}
+
+/* Multi-tenant design tokens via CSS custom properties (Direction 1: Dhaka Morning Parcel) */
+:root,
+[data-tenant="zipgrip-dhaka"] {
+  --zg-bg: #f7f4ee;
+  --zg-surface: #fdfbf7;
+  --zg-surface-raised: #efe9df;
+  --zg-border: rgba(31, 27, 22, 0.09);
+  --zg-border-strong: rgba(31, 27, 22, 0.18);
+  --zg-text-primary: #1f1b16;
+  --zg-text-secondary: #5e554a;
+  --zg-text-muted: #6b6257;
+  --zg-accent: #173b82;
+  --zg-accent-hover: #122e66;
+  --zg-accent-ink: #fdfbf7;
+  --zg-highlight: #f0c400;
+  --zg-highlight-soft: #f5e7b2;
+  --zg-highlight-text: #6f5200;
+  --zg-charcoal: #1f1d1a;
+  --zg-on-dark: #e9e2d6;
+  --zg-on-dark-muted: #c2bbaf;
+  --zg-overlay: #1a1714;
+  --zg-danger: #b91c1c;
+  --zg-danger-bg: #fdeeee;
+  --zg-ease: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+[data-tenant="zipgrip-chattogram"] {
+  --zg-bg: #f6f4ef;
+  --zg-surface: #fdfcf9;
+  --zg-surface-raised: #ede8df;
+  --zg-text-secondary: #55514a;
+  --zg-text-muted: #655f56;
+  --zg-accent: #1b4965;
+  --zg-accent-hover: #13364b;
+  --zg-highlight: #e5b800;
+  --zg-highlight-soft: #f4e9bd;
+  --zg-highlight-text: #654e00;
+}
+
+@theme {
+  --color-paper: var(--zg-bg);
+  --color-surface: var(--zg-surface);
+  --color-cream: var(--zg-surface-raised);
+  --color-line: var(--zg-border);
+  --color-line-strong: var(--zg-border-strong);
+  --color-ink: var(--zg-text-primary);
+  --color-secondary: var(--zg-text-secondary);
+  --color-muted: var(--zg-text-muted);
+  --color-navy: var(--zg-accent);
+  --color-navy-dark: var(--zg-accent-hover);
+  --color-gold: var(--zg-highlight);
+  --color-gold-hover: var(--zg-highlight);
+  --color-gold-soft: var(--zg-highlight-soft);
+  --color-gold-text: var(--zg-highlight-text);
+  --color-charcoal: var(--zg-charcoal);
+  --color-on-dark: var(--zg-on-dark);
+  --color-on-dark-muted: var(--zg-on-dark-muted);
+  --color-overlay: var(--zg-overlay);
+  --color-danger: var(--zg-danger);
+  --color-danger-bg: var(--zg-danger-bg);
+
+  --font-serif: "Newsreader", Georgia, "Times New Roman", serif;
+  --font-sans: "Instrument Sans", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+}
+
+@layer base {
+  html {
+    scroll-behavior: smooth;
+    color-scheme: light;
+  }
+
+  body {
+    font-family: var(--font-sans);
+    background-color: var(--zg-bg);
+    color: var(--zg-text-primary);
+    font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+  }
+
+  button:not(:disabled),
+  a[href] {
+    cursor: pointer;
+  }
+
+  img {
+    max-width: 100%;
+  }
+
+  ::selection {
+    background-color: color-mix(in srgb, var(--zg-highlight) 35%, transparent);
+  }
+}
+
+.tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+
+  .motion-safe\:group-hover\:translate-x-0\.5 {
+    transform: none !important;
+  }
+}

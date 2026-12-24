@@ -1,0 +1,24 @@
+node_modules/
+dist/
+.lighthouseci/
+test-results/
+playwright-report/
+blob-report/
+.env
+.env.local
+.env.*.local
+
+# .NET build output and local SQLite databases
+backend/**/bin/
+backend/**/obj/
+*.db
+*.db-shm
+*.db-wal
+
+# Local scratch artifacts (not part of the app)
+unslop/
+eng.traineddata
+zipgrip-welcome-optimized.html
+
+# Cached raw source photos used only to rebuild public/assets
+public/assets/raw/
