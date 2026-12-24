@@ -10,6 +10,7 @@ import {
 } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { clearServerCart, fetchCart, fetchProducts, replaceCart } from "@/lib/api/client";
+import { validateCouponCode, type AppliedCoupon } from "@/lib/api/coupons";
 import type { CartLineDto, Product } from "@/lib/api/catalogMeta";
 import { useTenant } from "@/features/tenant/TenantContext";
 
@@ -34,6 +35,10 @@ interface CartContextValue {
   setDrawerOpen: (open: boolean) => void;
   addItem: (productId: number, quantity?: number) => void;
   addMultiple: (productIds: number[]) => void;
+  addLines: (
+    lines: Array<{ productId: number; quantity: number }>,
+    options?: { toast?: string; openDrawer?: boolean }
+  ) => void;
   updateQuantity: (productId: number, delta: number) => void;
   removeItem: (productId: number) => void;
   clearCart: () => void;
@@ -41,12 +46,41 @@ interface CartContextValue {
   showToast: (msg: string) => void;
   cartId: string;
   isHydrating: boolean;
+  appliedCoupon: AppliedCoupon | null;
+  promoCode: string | null;
+  promoLoading: boolean;
+  promoError: string | null;
+  applyPromoCode: (
+    code: string,
+    deliveryZone?: "inside_metro" | "outside_metro"
+  ) => Promise<boolean>;
+  removePromoCode: () => void;
+  setPromoDeliveryZone: (zone: "inside_metro" | "outside_metro") => void;
 }
 
 const CartContext = createContext<CartContextValue | null>(null);
 
 const cartIdKey = (tenantId: string) => `zipgrip_cart_id:${tenantId}`;
 const bagKey = (tenantId: string) => `zipgrip_bag_v2:${tenantId}`;
+const promoKey = (tenantId: string) => `zipgrip_promo_v1:${tenantId}`;
+
+function loadStoredPromo(tenantId: string): string | null {
+  try {
+    const raw = localStorage.getItem(promoKey(tenantId));
+    return raw && raw.trim() ? raw.trim().toUpperCase() : null;
+  } catch {
+    return null;
+  }
+}
+
+function persistPromo(tenantId: string, code: string | null): void {
+  try {
+    if (code) localStorage.setItem(promoKey(tenantId), code);
+    else localStorage.removeItem(promoKey(tenantId));
+  } catch {
+    // ignore storage errors
+  }
+}
 
 function generateCartId(): string {
   if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
@@ -120,6 +154,19 @@ export function CartProvider({ children }: { children: ReactNode }) {
   const [hydratedKey, setHydratedKey] = useState<string | null>(null);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const [storedPromo, setStoredPromo] = useState<{ tenantId: string; code: string | null }>(() => ({
+    tenantId,
+    code: loadStoredPromo(tenantId),
+  }));
+  const [appliedCoupon, setAppliedCoupon] = useState<AppliedCoupon | null>(null);
+  const [promoLoading, setPromoLoading] = useState(false);
+  const [promoError, setPromoError] = useState<string | null>(null);
+  const [promoDeliveryZone, setPromoDeliveryZone] = useState<"inside_metro" | "outside_metro">(
+    "inside_metro"
+  );
+
+  const activePromoCode =
+    storedPromo.tenantId === tenantId ? storedPromo.code : loadStoredPromo(tenantId);
 
   const rawItemsRef = useRef<CartItem[]>(rawItems);
   rawItemsRef.current = rawItems;
@@ -254,6 +301,35 @@ export function CartProvider({ children }: { children: ReactNode }) {
     [commitItems, showToast]
   );
 
+  const addLines = useCallback(
+    (
+      lines: Array<{ productId: number; quantity: number }>,
+      options?: { toast?: string; openDrawer?: boolean }
+    ) => {
+      const valid = lines.filter(
+        (line) =>
+          Number.isInteger(line.productId) &&
+          line.productId > 0 &&
+          Number.isFinite(line.quantity) &&
+          line.quantity >= 1
+      );
+      if (valid.length === 0) return;
+      const map = new Map<number, number>(rawItemsRef.current.map((i) => [i.productId, i.quantity]));
+      for (const line of valid) {
+        const qty = clampQuantity(line.quantity);
+        map.set(line.productId, clampQuantity((map.get(line.productId) ?? 0) + qty));
+      }
+      const next = Array.from(map.entries()).map(([productId, quantity]) => ({
+        productId,
+        quantity,
+      }));
+      commitItems(next, "put");
+      if (options?.openDrawer !== false) setDrawerOpen(true);
+      showToast(options?.toast ?? "Previous order added to your ZipGrip bag");
+    },
+    [commitItems, showToast]
+  );
+
   const updateQuantity = useCallback(
     (productId: number, delta: number) => {
       const next = rawItemsRef.current.flatMap((i) => {
@@ -274,9 +350,97 @@ export function CartProvider({ children }: { children: ReactNode }) {
     [commitItems]
   );
 
+  const removePromoCode = useCallback(() => {
+    setStoredPromo({ tenantId, code: null });
+    persistPromo(tenantId, null);
+    setAppliedCoupon(null);
+    setPromoError(null);
+  }, [tenantId]);
+
   const clearCart = useCallback(() => {
     commitItems([], "delete");
-  }, [commitItems]);
+    setStoredPromo({ tenantId, code: null });
+    persistPromo(tenantId, null);
+    setAppliedCoupon(null);
+    setPromoError(null);
+  }, [commitItems, tenantId]);
+
+  const applyPromoCode = useCallback(
+    async (code: string, deliveryZone?: "inside_metro" | "outside_metro"): Promise<boolean> => {
+      const normalized = code.trim().toUpperCase();
+      if (!normalized) {
+        setPromoError("Enter a promo code to apply.");
+        return false;
+      }
+      const zone = deliveryZone ?? promoDeliveryZone;
+      if (deliveryZone) setPromoDeliveryZone(deliveryZone);
+      setPromoLoading(true);
+      setPromoError(null);
+      try {
+        const result = await validateCouponCode(tenantId, {
+          code: normalized,
+          items: rawItemsRef.current,
+          deliveryZone: zone,
+        });
+        if (result.valid && result.coupon) {
+          setStoredPromo({ tenantId, code: result.coupon.code });
+          persistPromo(tenantId, result.coupon.code);
+          setAppliedCoupon(result.coupon);
+          setPromoError(null);
+          showToast(result.message);
+          return true;
+        }
+        setPromoError(result.message);
+        if (activePromoCode === normalized) {
+          setStoredPromo({ tenantId, code: null });
+          persistPromo(tenantId, null);
+          setAppliedCoupon(null);
+        }
+        return false;
+      } finally {
+        setPromoLoading(false);
+      }
+    },
+    [tenantId, promoDeliveryZone, activePromoCode, showToast]
+  );
+
+  // Sync promo code when switching tenants
+  useEffect(() => {
+    const saved = loadStoredPromo(tenantId);
+    setStoredPromo({ tenantId, code: saved });
+    setAppliedCoupon(null);
+    setPromoError(null);
+  }, [tenantId]);
+
+  // Auto-revalidate active promo whenever bag contents or delivery zone change
+  useEffect(() => {
+    if (!activePromoCode) {
+      setAppliedCoupon(null);
+      return;
+    }
+    if (rawItems.length === 0) {
+      setAppliedCoupon(null);
+      return;
+    }
+    let cancelled = false;
+    void validateCouponCode(tenantId, {
+      code: activePromoCode,
+      items: rawItems,
+      deliveryZone: promoDeliveryZone,
+    }).then((result) => {
+      if (cancelled) return;
+      if (result.valid && result.coupon) {
+        setAppliedCoupon(result.coupon);
+        setPromoError(null);
+      } else {
+        setAppliedCoupon(null);
+        setPromoError(result.message);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [tenantId, activePromoCode, rawItems, promoDeliveryZone]);
 
   const items = useMemo<HydratedCartItem[]>(() => {
     if (!products) return [];
@@ -305,6 +469,7 @@ export function CartProvider({ children }: { children: ReactNode }) {
       setDrawerOpen,
       addItem,
       addMultiple,
+      addLines,
       updateQuantity,
       removeItem,
       clearCart,
@@ -312,6 +477,13 @@ export function CartProvider({ children }: { children: ReactNode }) {
       showToast,
       cartId,
       isHydrating,
+      appliedCoupon,
+      promoCode: appliedCoupon?.code ?? null,
+      promoLoading,
+      promoError,
+      applyPromoCode,
+      removePromoCode,
+      setPromoDeliveryZone,
     }),
     [
       items,
@@ -320,6 +492,7 @@ export function CartProvider({ children }: { children: ReactNode }) {
       drawerOpen,
       addItem,
       addMultiple,
+      addLines,
       updateQuantity,
       removeItem,
       clearCart,
@@ -327,6 +500,11 @@ export function CartProvider({ children }: { children: ReactNode }) {
       showToast,
       cartId,
       isHydrating,
+      appliedCoupon,
+      promoLoading,
+      promoError,
+      applyPromoCode,
+      removePromoCode,
     ]
   );
 

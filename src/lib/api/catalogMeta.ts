@@ -30,7 +30,7 @@ export const TENANT_BOOTSTRAP: Record<string, TenantConfig> = {
     regionLabel: "Dhaka Metro",
     currencyCode: "BDT",
     currencySymbol: "৳",
-    announcement: "A LITTLE MORE LIFE, IN EVERY LITTLE THING — SAME-DAY DHAKA DISPATCH.",
+    announcement: "A LITTLE MORE LIFE, IN EVERY LITTLE THING.",
     deliveryFees: { insideMetro: 80, outsideMetro: 130 },
     features: {
       bundles_enabled: true,
@@ -44,7 +44,7 @@ export const TENANT_BOOTSTRAP: Record<string, TenantConfig> = {
     regionLabel: "Chattogram Hub",
     currencyCode: "BDT",
     currencySymbol: "৳",
-    announcement: "CURATED EVERYDAY FINDS — DELIVERED ACROSS CHATTOGRAM & NATIONWIDE.",
+    announcement: "A LITTLE MORE LIFE, IN EVERY LITTLE THING — CHATTOGRAM & NATIONWIDE.",
     deliveryFees: { insideMetro: 90, outsideMetro: 140 },
     features: {
       bundles_enabled: false,
@@ -60,8 +60,10 @@ export const CATEGORIES: CategoryMeta[] = [
     name: "Gourmet Kitchen",
     shortName: "Gourmet",
     kicker: "For the love of making",
-    description: "For home bakers, curious cooks and everyone who finds joy in making something delicious.",
-    audience: "For those who believe a little flour, rich chocolate and genuine care can make a day.",
+    description:
+      "For the home bakers, curious cooks and people who find joy in making something delicious.",
+    audience:
+      "For the ones who believe a little flour, a little chocolate and a little love can make a day.",
     imageUrl: "/assets/categories/gourmet.webp",
     subcategories: ["Baking", "Ingredients", "Tea & Drinks"],
   },
@@ -70,8 +72,9 @@ export const CATEGORIES: CategoryMeta[] = [
     name: "Beauty & Care",
     shortName: "Beauty",
     kicker: "Your everyday ritual",
-    description: "Thoughtful discoveries for skincare, personal care and everyday wellbeing.",
-    audience: "For every version of you — your pace, your ritual, your kind of calm.",
+    description:
+      "A little time for yourself. Thoughtful discoveries for beauty, personal care and everyday wellbeing.",
+    audience: "For every version of you. Your pace, your ritual, your kind of beautiful.",
     imageUrl: "/assets/categories/beauty.webp",
     subcategories: ["Skincare", "Body Care", "Fragrance"],
   },
@@ -80,8 +83,9 @@ export const CATEGORIES: CategoryMeta[] = [
     name: "Personal Style",
     shortName: "Style",
     kicker: "The details that feel like you",
-    description: "Timeless accessories and everyday leather goods crafted for effortless style.",
-    audience: "For anyone who dresses with intention and notices the quiet details.",
+    description:
+      "Accessories and personal finds for the woman who makes her own rules about style.",
+    audience: "For the woman who dresses for herself and finds beauty in the little details.",
     imageUrl: "/assets/categories/style.webp",
     subcategories: ["Bags", "Accessories", "Leather Goods"],
   },
@@ -90,8 +94,10 @@ export const CATEGORIES: CategoryMeta[] = [
     name: "Home & Living",
     shortName: "Living",
     kicker: "Make a space your own",
-    description: "Tactile accents, table linens and warm comforts that make a house feel like home.",
-    audience: "For homemakers, hosts and dreamers creating warmth in every corner.",
+    description:
+      "Small details, thoughtful objects and little comforts that make a house feel like home.",
+    audience:
+      "For the homemakers, dreamers, hosts and home lovers who create a feeling—not just a space.",
     imageUrl: "/assets/categories/living.webp",
     subcategories: ["Home Decor", "Table & Kitchen", "Wellbeing"],
   },
@@ -100,8 +106,10 @@ export const CATEGORIES: CategoryMeta[] = [
     name: "Mom & Kids",
     shortName: "Mom & Kids",
     kicker: "For the love that grows",
-    description: "Essentials for motherhood, playful learning milestones and everyday family life.",
-    audience: "For mothers doing a hundred things and little ones discovering the world.",
+    description:
+      "For motherhood in all its forms, little milestones, growing minds and the everyday magic of family life.",
+    audience:
+      "For the mothers doing a hundred things, the little ones discovering the world and the families growing together.",
     imageUrl: "/assets/categories/momkids.webp",
     subcategories: ["Baby Care", "Mom's Corner", "Kids & Play", "Learning", "Family Gifts"],
   },
@@ -110,8 +118,10 @@ export const CATEGORIES: CategoryMeta[] = [
     name: "Gifts & Flowers",
     shortName: "Gifting",
     kicker: "Make someone feel remembered",
-    description: "Fresh seasonal blooms and curated gift boxes for the moments worth celebrating.",
-    audience: "For thoughtful gift-givers who make ordinary days feel unforgettable.",
+    description:
+      "Thoughtful gestures, beautiful flowers and curated surprises for the people who make life special.",
+    audience:
+      "For the thoughtful ones who remember birthdays, celebrate little wins and make ordinary days memorable.",
     imageUrl: "/assets/categories/gifting.webp",
     subcategories: ["Flowers", "Gift Boxes", "Celebrations"],
   },

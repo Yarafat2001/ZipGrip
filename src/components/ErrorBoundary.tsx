@@ -30,7 +30,7 @@ export class ErrorBoundary extends Component<Props, State> {
       return (
         <div role="alert" className="mx-auto my-16 max-w-lg rounded-lg border border-line bg-cream p-8 text-center">
           <p className="text-xs font-bold uppercase tracking-widest text-gold-text">Something went wrong</p>
-          <h1 className="mt-2 font-serif text-3xl text-navy">We hit an unexpected snag.</h1>
+          <h1 className="mt-2 font-sans font-semibold text-3xl text-navy">We hit an unexpected snag.</h1>
           <p role="alert" className="mt-3 text-sm text-ink">{this.state.message}</p>
           <div className="mt-6 flex justify-center gap-3">
             <Button variant="primary" onClick={this.handleReset}>

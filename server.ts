@@ -1,0 +1,4460 @@
+import crypto from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import express from "express";
+import type { NextFunction, Request, Response } from "express";
+import { GoogleGenAI } from "@google/genai";
+
+// ---------------------------------------------------------------------------
+// Types (matching openapi/zipgrip.openapi.json & src/lib/api/schema.d.ts)
+// ---------------------------------------------------------------------------
+
+interface FeatureFlagsDto {
+  bundles_enabled: boolean;
+  express_delivery_enabled: boolean;
+  companion_chat_enabled: boolean;
+}
+
+interface DeliveryFeesDto {
+  insideMetro: number;
+  outsideMetro: number;
+}
+
+interface TenantConfigDto {
+  id: string;
+  name: string;
+  regionLabel: string;
+  currencyCode: string;
+  currencySymbol: string;
+  announcement: string;
+  deliveryFees: DeliveryFeesDto;
+  features: FeatureFlagsDto;
+}
+
+interface ProductRecord {
+  id: number;
+  tenantId: string;
+  slug: string;
+  name: string;
+  categoryId: string;
+  subcategory: string;
+  price: number;
+  tag: string;
+  imageUrl: string;
+  description: string;
+  inStock: boolean;
+}
+
+interface BundleRecord {
+  tenantId: string;
+  id: string;
+  name: string;
+  subtitle: string;
+  description: string;
+  imageUrl: string;
+  productIds: number[];
+  bundlePrice: number;
+  compareAtPrice: number;
+  badge: string;
+}
+
+interface CartLineDto {
+  productId: number;
+  quantity: number;
+}
+
+type UserRole = "customer" | "support" | "manager" | "admin";
+
+type Permission =
+  | "orders:read:all"
+  | "orders:update_status"
+  | "subscribers:read"
+  | "catalog:write"
+  | "analytics:read"
+  | "users:read"
+  | "users:update_role";
+
+const VALID_ROLES: readonly UserRole[] = ["customer", "support", "manager", "admin"];
+
+const ROLE_METADATA: Record<
+  UserRole,
+  { label: string; description: string; permissions: Permission[] }
+> = {
+  customer: {
+    label: "Customer",
+    description: "Browse catalog, place orders, manage wishlist, reviews, and loyalty rewards.",
+    permissions: [],
+  },
+  support: {
+    label: "Support Staff",
+    description: "View all storefront orders, update fulfillment status, and view Circle subscribers.",
+    permissions: ["orders:read:all", "orders:update_status", "subscribers:read"],
+  },
+  manager: {
+    label: "Store Manager",
+    description: "Manage product pricing/availability, review store analytics, and oversee fulfillment.",
+    permissions: [
+      "orders:read:all",
+      "orders:update_status",
+      "subscribers:read",
+      "catalog:write",
+      "analytics:read",
+    ],
+  },
+  admin: {
+    label: "Administrator",
+    description: "Full platform access including user management and dynamic role assignments.",
+    permissions: [
+      "orders:read:all",
+      "orders:update_status",
+      "subscribers:read",
+      "catalog:write",
+      "analytics:read",
+      "users:read",
+      "users:update_role",
+    ],
+  },
+};
+
+function isUserRole(value: unknown): value is UserRole {
+  return typeof value === "string" && (VALID_ROLES as readonly string[]).includes(value);
+}
+
+function getRolePermissions(role: UserRole): Permission[] {
+  return [...(ROLE_METADATA[role]?.permissions ?? [])];
+}
+
+function userHasPermission(user: UserRecord, permission: Permission): boolean {
+  return ROLE_METADATA[user.role]?.permissions.includes(permission) ?? false;
+}
+
+interface UserRecord {
+  id: string;
+  fullName: string;
+  email: string;
+  role: UserRole;
+  passwordHash: string;
+  createdAtUtc: string;
+}
+
+interface RefreshTokenRecord {
+  userId: string;
+  tokenHash: string;
+  createdAtMs: number;
+  expiresAtMs: number;
+  revokedAtMs: number | null;
+}
+
+interface GiftWrapDetails {
+  style: "signature_ribbon" | "velvet_keepsake";
+  label: string;
+  fee: number;
+  recipientName: string;
+  senderName: string;
+  message: string;
+  hidePrices: boolean;
+}
+
+interface LoyaltyBreakdownRow {
+  label: string;
+  points: number;
+}
+
+interface UserLoyaltyState {
+  purchasePoints: number;
+  welcomePoints: number;
+  reviewPoints: number;
+}
+
+type LoyaltyTierId = "circle_member" | "atelier_gold" | "maison_prive";
+
+interface OrderItemSummary {
+  productId: number;
+  name: string;
+  quantity: number;
+  imageUrl: string;
+  unitPrice: number;
+}
+
+interface OrderRecord {
+  orderNumber: string;
+  tenantId: string;
+  userId: string | null;
+  status: string;
+  stageIndex: number;
+  deliveryArea: string;
+  deliveryZone: "inside_metro" | "outside_metro";
+  estimatedWindow: string;
+  courierName: string;
+  items: OrderItemSummary[];
+  subtotal: number;
+  deliveryFee: number;
+  giftWrapFee: number;
+  discountAmount?: number;
+  promoCode?: string | null;
+  promoLabel?: string | null;
+  total: number;
+  giftWrap: GiftWrapDetails | null;
+  createdAtUtc: string;
+}
+
+const GIFT_WRAP_OPTIONS: Record<
+  "none" | "signature_ribbon" | "velvet_keepsake",
+  { label: string; fee: number }
+> = {
+  none: { label: "Standard kraft packing", fee: 0 },
+  signature_ribbon: { label: "Signature Ribbon Box", fee: 180 },
+  velvet_keepsake: { label: "Velvet Keepsake Chest", fee: 350 },
+};
+
+type PromoDiscountType = "percent" | "fixed" | "free_shipping";
+
+interface PromoCodeDefinition {
+  code: string;
+  label: string;
+  description: string;
+  discountType: PromoDiscountType;
+  discountValue: number;
+  maxDiscount: number | null;
+  minSubtotal: number;
+}
+
+const PROMO_CODE_PATTERN = /^[A-Z0-9_-]{3,24}$/;
+
+const PROMO_CODES: readonly PromoCodeDefinition[] = [
+  {
+    code: "WELCOME10",
+    label: "10% off welcome offer",
+    description: "Save 10% (up to ৳500) on orders of ৳500 or more.",
+    discountType: "percent",
+    discountValue: 10,
+    maxDiscount: 500,
+    minSubtotal: 500,
+  },
+  {
+    code: "SAVE250",
+    label: "৳250 instant savings",
+    description: "Flat ৳250 off on orders of ৳1,500 or more.",
+    discountType: "fixed",
+    discountValue: 250,
+    maxDiscount: null,
+    minSubtotal: 1500,
+  },
+  {
+    code: "ZIPGRIP15",
+    label: "15% off collection edit",
+    description: "Save 15% (up to ৳1,000) on orders of ৳2,000 or more.",
+    discountType: "percent",
+    discountValue: 15,
+    maxDiscount: 1000,
+    minSubtotal: 2000,
+  },
+  {
+    code: "FREESHIP",
+    label: "Free standard delivery",
+    description: "Complimentary delivery on orders of ৳1,000 or more.",
+    discountType: "free_shipping",
+    discountValue: 0,
+    maxDiscount: null,
+    minSubtotal: 1000,
+  },
+  {
+    code: "GIFT200",
+    label: "৳200 gifting privilege",
+    description: "Flat ৳200 off orders of ৳1,200 or more.",
+    discountType: "fixed",
+    discountValue: 200,
+    maxDiscount: null,
+    minSubtotal: 1200,
+  },
+];
+
+const PROMO_CODES_BY_CODE = new Map(PROMO_CODES.map((c) => [c.code, c]));
+
+function evaluatePromoCode(
+  rawCode: string,
+  subtotal: number,
+  deliveryFee: number,
+  currencySymbol: string
+):
+  | {
+      valid: true;
+      code: string;
+      message: string;
+      coupon: PromoCodeDefinition & { discountAmount: number; deliveryWaived: boolean };
+    }
+  | {
+      valid: false;
+      code: string;
+      message: string;
+      coupon: null;
+      minSubtotal?: number;
+      shortfall?: number;
+    } {
+  const normalized = rawCode.trim().toUpperCase();
+  if (!normalized || !PROMO_CODE_PATTERN.test(normalized)) {
+    return {
+      valid: false,
+      code: normalized,
+      message: "Enter a valid promo code (letters or numbers).",
+      coupon: null,
+    };
+  }
+
+  const def = PROMO_CODES_BY_CODE.get(normalized);
+  if (!def) {
+    return {
+      valid: false,
+      code: normalized,
+      message: `"${normalized}" is not an active promo code.`,
+      coupon: null,
+    };
+  }
+
+  const safeSubtotal = Math.max(0, Math.round(subtotal));
+  if (safeSubtotal < def.minSubtotal) {
+    const shortfall = def.minSubtotal - safeSubtotal;
+    return {
+      valid: false,
+      code: normalized,
+      message: `Add ${currencySymbol}${shortfall.toLocaleString("en-US")} more to unlock ${def.code}.`,
+      coupon: null,
+      minSubtotal: def.minSubtotal,
+      shortfall,
+    };
+  }
+
+  let discountAmount = 0;
+  let deliveryWaived = false;
+
+  if (def.discountType === "percent") {
+    const rawDiscount = Math.round((safeSubtotal * def.discountValue) / 100);
+    discountAmount =
+      def.maxDiscount !== null ? Math.min(rawDiscount, def.maxDiscount) : rawDiscount;
+    discountAmount = Math.min(discountAmount, safeSubtotal);
+  } else if (def.discountType === "fixed") {
+    discountAmount = Math.min(def.discountValue, safeSubtotal);
+  } else if (def.discountType === "free_shipping") {
+    discountAmount = Math.max(0, Math.round(deliveryFee));
+    deliveryWaived = true;
+  }
+
+  const message = deliveryWaived
+    ? `${def.code} applied — free standard delivery!`
+    : `${def.code} applied — you save ${currencySymbol}${discountAmount.toLocaleString("en-US")}.`;
+
+  return {
+    valid: true,
+    code: def.code,
+    message,
+    coupon: {
+      ...def,
+      discountAmount,
+      deliveryWaived,
+    },
+  };
+}
+
+interface ReviewRecord {
+  id: string;
+  tenantId: string;
+  productId: number;
+  authorName: string;
+  rating: number;
+  title: string;
+  comment: string;
+  verifiedPurchase: boolean;
+  createdAtUtc: string;
+}
+
+type PriceAlertChannel = "email" | "sms" | "concierge";
+
+interface PriceAlertRecord {
+  id: string;
+  userId: string;
+  tenantId: string;
+  productId: number;
+  targetPrice: number;
+  channel: PriceAlertChannel;
+  createdAtUtc: string;
+  updatedAtUtc: string;
+}
+
+interface TenantScopedRequest extends Request {
+  tenantId?: string;
+}
+
+// ---------------------------------------------------------------------------
+// Seed Data (mirrors backend/ZipGrip.Api/Data/SeedData.cs)
+// ---------------------------------------------------------------------------
+
+const TENANTS: TenantConfigDto[] = [
+  {
+    id: "zipgrip-dhaka",
+    name: "ZipGrip Dhaka",
+    regionLabel: "Dhaka Metro",
+    currencyCode: "BDT",
+    currencySymbol: "৳",
+    announcement: "A LITTLE MORE LIFE, IN EVERY LITTLE THING.",
+    deliveryFees: { insideMetro: 80, outsideMetro: 130 },
+    features: {
+      bundles_enabled: true,
+      express_delivery_enabled: true,
+      companion_chat_enabled: true,
+    },
+  },
+  {
+    id: "zipgrip-chattogram",
+    name: "ZipGrip Chattogram",
+    regionLabel: "Chattogram Hub",
+    currencyCode: "BDT",
+    currencySymbol: "৳",
+    announcement: "A LITTLE MORE LIFE, IN EVERY LITTLE THING — CHATTOGRAM & NATIONWIDE.",
+    deliveryFees: { insideMetro: 90, outsideMetro: 140 },
+    features: {
+      bundles_enabled: false,
+      express_delivery_enabled: false,
+      companion_chat_enabled: true,
+    },
+  },
+];
+
+const TENANTS_BY_ID = new Map<string, TenantConfigDto>(TENANTS.map((t) => [t.id, t]));
+
+const CATALOG_ROWS: ReadonlyArray<
+  readonly [string, string, string, string, number, string, string]
+> = [
+  [
+    "dutch-process-cocoa-powder",
+    "Dutch Process Cocoa Powder",
+    "gourmet",
+    "Baking",
+    850,
+    "Baker's favourite",
+    "Velvety, deeply roasted cocoa powder ideal for fudge brownies, layer cakes and hot chocolate.",
+  ],
+  [
+    "dark-chocolate-chips",
+    "Dark Chocolate Chips",
+    "gourmet",
+    "Baking",
+    1250,
+    "Kitchen essential",
+    "60% single-origin dark chocolate baking chips with a clean, balanced melt.",
+  ],
+  [
+    "madagascar-vanilla-extract",
+    "Madagascar Vanilla Extract",
+    "gourmet",
+    "Ingredients",
+    950,
+    "Baking pick",
+    "Small-batch pure vanilla extract steeped for warm, aromatic cakes and custards.",
+  ],
+  [
+    "ceremonial-matcha-green-tea",
+    "Ceremonial Matcha Green Tea",
+    "gourmet",
+    "Tea & Drinks",
+    1100,
+    "Daily ritual",
+    "Stone-ground shade-grown matcha for smooth morning lattes and whisked tea.",
+  ],
+  [
+    "hydrating-face-serum",
+    "Hydrating Face Serum",
+    "beauty",
+    "Skincare",
+    1850,
+    "Daily care",
+    "Lightweight hyaluronic and botanical serum formulated for lasting daily hydration.",
+  ],
+  [
+    "nourishing-face-cream",
+    "Nourishing Face Cream",
+    "beauty",
+    "Skincare",
+    2200,
+    "Self-care",
+    "Rich ceramide barrier cream that restores softness through every season.",
+  ],
+  [
+    "signature-eau-de-parfum",
+    "Signature Eau de Parfum",
+    "beauty",
+    "Fragrance",
+    4200,
+    "A little luxury",
+    "Warm bergamot, white jasmine and cedarwood notes crafted for day-to-evening wear.",
+  ],
+  [
+    "everyday-leather-tote",
+    "Everyday Leather Tote",
+    "style",
+    "Bags",
+    4800,
+    "Timeless",
+    "Supple full-grain carryall with interior laptop sleeve for workdays and weekends.",
+  ],
+  [
+    "leather-card-holder",
+    "Leather Card Holder",
+    "style",
+    "Leather Goods",
+    1450,
+    "Little detail",
+    "Slim vegetable-tanned card sleeve with four quick-access slots and centre pocket.",
+  ],
+  [
+    "mulberry-silk-scarf",
+    "Mulberry Silk Scarf",
+    "style",
+    "Accessories",
+    1950,
+    "Style note",
+    "Hand-rolled pure silk square designed to drape effortlessly with any outfit.",
+  ],
+  [
+    "botanical-scented-candle",
+    "Botanical Scented Candle",
+    "living",
+    "Wellbeing",
+    1350,
+    "Home ritual",
+    "Hand-poured soy wax candle infused with fig leaf and warm amber (45-hour burn).",
+  ],
+  [
+    "ceramic-serving-bowl",
+    "Ceramic Serving Bowl",
+    "living",
+    "Table & Kitchen",
+    1750,
+    "Thoughtful detail",
+    "Speckled stoneware bowl glazed by hand for family-style salads and warm pastas.",
+  ],
+  [
+    "washed-linen-table-runner",
+    "Washed Linen Table Runner",
+    "living",
+    "Home Decor",
+    2250,
+    "Home edit",
+    "Soft European flax linen runner pre-washed for a relaxed, inviting dining table.",
+  ],
+  [
+    "newborn-organic-cotton-set",
+    "Newborn Organic Cotton Set",
+    "momkids",
+    "Baby Care",
+    1950,
+    "Little beginnings",
+    "Breathable GOTS-certified muslin swaddle, cap and mittens tailored for ages 0–6 months.",
+  ],
+  [
+    "moms-organiser-tote",
+    "Mom's Organiser Tote",
+    "momkids",
+    "Mom's Corner",
+    2650,
+    "Made for busy days",
+    "Spacious structured carryall with wipe-clean lining and insulated bottle pockets.",
+  ],
+  [
+    "wooden-learning-blocks",
+    "Wooden Learning Blocks",
+    "momkids",
+    "Learning",
+    1250,
+    "Curious little minds",
+    "Smooth beechwood stacking blocks finished with child-safe water-based paints (ages 18m+).",
+  ],
+  [
+    "kids-creative-activity-set",
+    "Kids Creative Activity Set",
+    "momkids",
+    "Kids & Play",
+    1450,
+    "Play & discover",
+    "Screen-free drawing, craft paper and washable beeswax crayon kit for ages 3+.",
+  ],
+  [
+    "family-memory-journal",
+    "Family Memory Journal",
+    "momkids",
+    "Family Gifts",
+    950,
+    "Keep the moments",
+    "Linen-bound archival journal with guided prompts for milestones and family letters.",
+  ],
+  [
+    "fresh-seasonal-bouquet",
+    "Fresh Seasonal Bouquet",
+    "gifting",
+    "Flowers",
+    1850,
+    "Make it special",
+    "Hand-tied morning harvest stems wrapped in kraft paper with a handwritten note card.",
+  ],
+  [
+    "luxury-gift-box",
+    "Luxury Gift Box",
+    "gifting",
+    "Gift Boxes",
+    2500,
+    "Gift favourite",
+    "Ribbon-tied keepsake box pairing a soy candle, artisanal chocolate and custom greeting.",
+  ],
+  [
+    "celebration-hamper",
+    "Celebration Hamper",
+    "gifting",
+    "Celebrations",
+    3500,
+    "Share the joy",
+    "Festive woven hamper curated with gourmet treats, tea and home fragrance accents.",
+  ],
+];
+
+function buildCatalog(idOffset: number, tenantId: string): ProductRecord[] {
+  return CATALOG_ROWS.map(([slug, name, categoryId, subcategory, price, tag, description], i) => ({
+    id: idOffset + i + 1,
+    tenantId,
+    slug,
+    name,
+    categoryId,
+    subcategory,
+    price,
+    tag,
+    imageUrl: `/assets/products/${slug}.webp`,
+    description,
+    inStock: true,
+  }));
+}
+
+const PRODUCTS: ProductRecord[] = [
+  ...buildCatalog(0, "zipgrip-dhaka"),
+  ...buildCatalog(100, "zipgrip-chattogram"),
+];
+
+const BUNDLES: BundleRecord[] = [
+  {
+    tenantId: "zipgrip-dhaka",
+    id: "bundle-weekend-baker",
+    name: "The Weekend Baker Trio",
+    subtitle: "Cocoa Powder + Dark Chocolate Chips + Madagascar Vanilla",
+    description:
+      "Everything you need for bakery-grade brownies and celebration cakes at home.",
+    imageUrl: "/assets/bundles/weekend-baker.webp",
+    productIds: [1, 2, 3],
+    bundlePrice: 2650,
+    compareAtPrice: 3050,
+    badge: "Save 13%",
+  },
+  {
+    tenantId: "zipgrip-dhaka",
+    id: "bundle-evening-ritual",
+    name: "Evening Unwind Ritual",
+    subtitle: "Hydrating Face Serum + Nourishing Cream + Botanical Candle",
+    description:
+      "A restorative skincare and ambient fragrance pairing curated for quiet nights in.",
+    imageUrl: "/assets/bundles/evening-ritual.webp",
+    productIds: [5, 6, 11],
+    bundlePrice: 4650,
+    compareAtPrice: 5400,
+    badge: "Save 14%",
+  },
+  {
+    tenantId: "zipgrip-dhaka",
+    id: "bundle-new-arrival",
+    name: "New Arrival Welcome Gift",
+    subtitle: "Organic Cotton Set + Family Memory Journal + Seasonal Bouquet",
+    description: "Thoughtfully wrapped keepsakes for welcoming a little one home.",
+    imageUrl: "/assets/bundles/new-arrival.webp",
+    productIds: [14, 18, 19],
+    bundlePrice: 4150,
+    compareAtPrice: 4750,
+    badge: "Save 13%",
+  },
+];
+
+// ---------------------------------------------------------------------------
+// Crypto & Auth Helpers
+// ---------------------------------------------------------------------------
+
+const JWT_SECRET =
+  process.env.JWT_SIGNING_KEY && process.env.JWT_SIGNING_KEY.length >= 32
+    ? Buffer.from(process.env.JWT_SIGNING_KEY, "utf-8")
+    : crypto.randomBytes(32);
+
+const ACCESS_TOKEN_TTL_SECONDS = 15 * 60;
+const REFRESH_TOKEN_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+const REFRESH_COOKIE_NAME = "zipgrip_refresh";
+const REFRESH_COOKIE_PATH = "/api/v1/auth";
+
+function hashPassword(password: string): string {
+  const salt = crypto.randomBytes(16);
+  const derived = crypto.scryptSync(password, salt, 32);
+  return `scrypt$${salt.toString("base64url")}$${derived.toString("base64url")}`;
+}
+
+const DUMMY_PASSWORD_HASH = hashPassword(crypto.randomBytes(24).toString("base64url"));
+
+function verifyPassword(password: string, storedHash: string): boolean {
+  const parts = storedHash.split("$");
+  if (parts.length !== 3 || parts[0] !== "scrypt") return false;
+  const saltPart = parts[1];
+  const hashPart = parts[2];
+  if (!saltPart || !hashPart) return false;
+  const salt = Buffer.from(saltPart, "base64url");
+  const expected = Buffer.from(hashPart, "base64url");
+  const derived = crypto.scryptSync(password, salt, expected.length);
+  return derived.length === expected.length && crypto.timingSafeEqual(derived, expected);
+}
+
+function hashToken(token: string): string {
+  return crypto.createHash("sha256").update(token, "utf-8").digest("hex");
+}
+
+function base64UrlEncode(input: string | Buffer): string {
+  return Buffer.from(input).toString("base64url");
+}
+
+function createJwt(user: UserRecord): { token: string; expiresAtUtc: string } {
+  const nowSec = Math.floor(Date.now() / 1000);
+  const expSec = nowSec + ACCESS_TOKEN_TTL_SECONDS;
+  const header = base64UrlEncode(JSON.stringify({ alg: "HS256", typ: "JWT" }));
+  const payload = base64UrlEncode(
+    JSON.stringify({
+      sub: user.id,
+      email: user.email,
+      name: user.fullName,
+      role: user.role,
+      iss: "zipgrip-api",
+      aud: "zipgrip-web",
+      iat: nowSec,
+      exp: expSec,
+    })
+  );
+  const signingInput = `${header}.${payload}`;
+  const sig = crypto.createHmac("sha256", JWT_SECRET).update(signingInput).digest("base64url");
+  return {
+    token: `${signingInput}.${sig}`,
+    expiresAtUtc: new Date(expSec * 1000).toISOString(),
+  };
+}
+
+function verifyJwt(token: string): { sub: string } | null {
+  const parts = token.split(".");
+  if (parts.length !== 3) return null;
+  const [header, payload, signature] = parts;
+  if (!header || !payload || !signature) return null;
+  const expectedSig = crypto
+    .createHmac("sha256", JWT_SECRET)
+    .update(`${header}.${payload}`)
+    .digest();
+  const actualSig = Buffer.from(signature, "base64url");
+  if (actualSig.length !== expectedSig.length || !crypto.timingSafeEqual(actualSig, expectedSig)) {
+    return null;
+  }
+  try {
+    const decoded = JSON.parse(Buffer.from(payload, "base64url").toString("utf-8")) as {
+      sub?: unknown;
+      exp?: unknown;
+    };
+    if (typeof decoded.sub !== "string" || typeof decoded.exp !== "number") return null;
+    if (decoded.exp * 1000 <= Date.now()) return null;
+    return { sub: decoded.sub };
+  } catch {
+    return null;
+  }
+}
+
+function parseCookies(req: Request): Record<string, string> {
+  const raw = req.headers.cookie;
+  if (!raw) return {};
+  const result: Record<string, string> = {};
+  for (const pair of raw.split(";")) {
+    const idx = pair.indexOf("=");
+    if (idx <= 0) continue;
+    const key = pair.slice(0, idx).trim();
+    const val = pair.slice(idx + 1).trim();
+    if (key) result[key] = decodeURIComponent(val);
+  }
+  return result;
+}
+
+function isSecureRequest(req: Request): boolean {
+  const forwardedProto = req.headers["x-forwarded-proto"];
+  if (typeof forwardedProto === "string" && forwardedProto.split(",")[0]?.trim() === "https") {
+    return true;
+  }
+  return req.secure || req.protocol === "https";
+}
+
+function setRefreshCookie(req: Request, res: Response, token: string, expiresAtMs: number): void {
+  const secure = isSecureRequest(req);
+  const parts = [
+    `${REFRESH_COOKIE_NAME}=${encodeURIComponent(token)}`,
+    `Path=${REFRESH_COOKIE_PATH}`,
+    `Expires=${new Date(expiresAtMs).toUTCString()}`,
+    "HttpOnly",
+  ];
+  if (secure) {
+    parts.push("Secure", "SameSite=None", "Partitioned");
+  } else {
+    parts.push("SameSite=Lax");
+  }
+  res.append("Set-Cookie", parts.join("; "));
+}
+
+function clearRefreshCookie(req: Request, res: Response): void {
+  const secure = isSecureRequest(req);
+  const parts = [
+    `${REFRESH_COOKIE_NAME}=`,
+    `Path=${REFRESH_COOKIE_PATH}`,
+    "Expires=Thu, 01 Jan 1970 00:00:00 GMT",
+    "Max-Age=0",
+    "HttpOnly",
+  ];
+  if (secure) {
+    parts.push("Secure", "SameSite=None", "Partitioned");
+  } else {
+    parts.push("SameSite=Lax");
+  }
+  res.append("Set-Cookie", parts.join("; "));
+}
+
+function verifySameOriginForCookiePost(req: Request): boolean {
+  const origin = req.headers.origin;
+  if (!origin) return true;
+  const host = (req.headers["x-forwarded-host"] as string | undefined) ?? req.headers.host;
+  if (!host) return false;
+  try {
+    const originHost = new URL(origin).host;
+    const expectedHost = host.split(",")[0]?.trim();
+    return originHost === expectedHost;
+  } catch {
+    return false;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// In-Memory State (seeded cleanly on startup)
+// ---------------------------------------------------------------------------
+
+const usersById = new Map<string, UserRecord>();
+const usersByEmail = new Map<string, UserRecord>();
+const refreshTokensByHash = new Map<string, RefreshTokenRecord>();
+const cartsByKey = new Map<string, CartLineDto[]>();
+const ordersByNumber = new Map<string, OrderRecord>();
+const reviewsByKey = new Map<string, ReviewRecord[]>();
+const loyaltyByUserId = new Map<string, UserLoyaltyState>();
+const priceAlertsByKey = new Map<string, PriceAlertRecord>();
+const circleSubscribers = new Map<string, { email: string; tenantId: string; subscribedAtUtc: string }>();
+
+function requireBearerUser(req: Request, res: Response): UserRecord | null {
+  const authHeader = req.headers.authorization;
+  if (!authHeader || !authHeader.startsWith("Bearer ")) {
+    sendProblem(
+      res,
+      401,
+      "Unauthorized",
+      "A valid bearer access token is required.",
+      "https://tools.ietf.org/html/rfc9110#section-15.5.2"
+    );
+    return null;
+  }
+  const verified = verifyJwt(authHeader.slice(7).trim());
+  const user = verified ? usersById.get(verified.sub) : undefined;
+  if (!user) {
+    sendProblem(
+      res,
+      401,
+      "Unauthorized",
+      "Your session is no longer valid. Please sign in again.",
+      "https://tools.ietf.org/html/rfc9110#section-15.5.2"
+    );
+    return null;
+  }
+  return user;
+}
+
+function requirePermission(permission: Permission, req: Request, res: Response): UserRecord | null {
+  const user = requireBearerUser(req, res);
+  if (!user) return null;
+  if (!userHasPermission(user, permission)) {
+    sendProblem(
+      res,
+      403,
+      "Forbidden",
+      `Your role (${ROLE_METADATA[user.role].label}) does not have permission to perform this action.`,
+      "https://tools.ietf.org/html/rfc9110#section-15.5.4"
+    );
+    return null;
+  }
+  return user;
+}
+
+function hasAnyAdmin(): boolean {
+  for (const u of usersById.values()) {
+    if (u.role === "admin") return true;
+  }
+  return false;
+}
+
+function countAdmins(): number {
+  let count = 0;
+  for (const u of usersById.values()) {
+    if (u.role === "admin") count += 1;
+  }
+  return count;
+}
+
+function buildPriceAlertDto(record: PriceAlertRecord, product: ProductRecord) {
+  const discountAmount = Math.max(0, product.price - record.targetPrice);
+  const percentOff =
+    product.price > 0 ? Math.max(1, Math.round((discountAmount / product.price) * 100)) : 0;
+  return {
+    id: record.id,
+    productId: record.productId,
+    productName: product.name,
+    productImageUrl: product.imageUrl,
+    currentPrice: product.price,
+    targetPrice: record.targetPrice,
+    percentOff,
+    channel: record.channel,
+    createdAtUtc: record.createdAtUtc,
+    updatedAtUtc: record.updatedAtUtc,
+  };
+}
+
+function getOrInitLoyalty(userId: string): UserLoyaltyState {
+  let state = loyaltyByUserId.get(userId);
+  if (!state) {
+    // New members start with a welcoming Circle Member bonus; seeded demo member showcases Atelier Gold.
+    state =
+      userId === "usr_amina"
+        ? { purchasePoints: 1950, welcomePoints: 250, reviewPoints: 250 }
+        : { purchasePoints: 0, welcomePoints: 250, reviewPoints: 0 };
+    loyaltyByUserId.set(userId, state);
+  }
+  return state;
+}
+
+function buildLoyaltyDto(user: UserRecord) {
+  const state = getOrInitLoyalty(user.id);
+  const pointsBalance = state.purchasePoints + state.welcomePoints + state.reviewPoints;
+
+  const TIERS: ReadonlyArray<{
+    id: LoyaltyTierId;
+    label: string;
+    threshold: number;
+    multiplier: number;
+    perks: string[];
+  }> = [
+    {
+      id: "circle_member",
+      label: "Circle Member",
+      threshold: 0,
+      multiplier: 1,
+      perks: [
+        "1 point per ৳10 spent across all six worlds",
+        "Saved wishlist synced across your browser",
+        "Early notes on seasonal restocks and journal edits",
+      ],
+    },
+    {
+      id: "atelier_gold",
+      label: "Atelier Gold",
+      threshold: 1000,
+      multiplier: 1.5,
+      perks: [
+        "1.5× points multiplier on every order",
+        "Priority same-day dispatch window",
+        "Complimentary Signature Ribbon Box twice a year",
+        "Birthday celebration credit in your account",
+      ],
+    },
+    {
+      id: "maison_prive",
+      label: "Maison Privé",
+      threshold: 4000,
+      multiplier: 2,
+      perks: [
+        "2× points multiplier on all orders and gift sets",
+        "Unlimited complimentary luxury gift wrapping",
+        "Dedicated concierge assistance via hello@zipgrip.com",
+        "Private preview access to limited seasonal drops",
+      ],
+    },
+  ];
+
+  let activeIdx = 0;
+  for (let i = TIERS.length - 1; i >= 0; i -= 1) {
+    if (pointsBalance >= TIERS[i]!.threshold) {
+      activeIdx = i;
+      break;
+    }
+  }
+
+  const activeTier = TIERS[activeIdx]!;
+  const nextTierDef = activeIdx < TIERS.length - 1 ? TIERS[activeIdx + 1]! : null;
+  const progressPercent = nextTierDef
+    ? Math.max(
+        0,
+        Math.min(
+          100,
+          Math.round(
+            ((pointsBalance - activeTier.threshold) /
+              (nextTierDef.threshold - activeTier.threshold)) *
+              100
+          )
+        )
+      )
+    : 100;
+
+  const breakdown: LoyaltyBreakdownRow[] = [
+    { label: "Purchases & curated sets", points: state.purchasePoints },
+    { label: "Circle welcome bonus", points: state.welcomePoints },
+    { label: "Community reviews", points: state.reviewPoints },
+  ];
+
+  return {
+    userId: user.id,
+    tier: activeTier.id,
+    tierLabel: activeTier.label,
+    pointsBalance,
+    lifetimePoints: pointsBalance,
+    multiplier: activeTier.multiplier,
+    creditValueBdt: Math.floor(pointsBalance / 10),
+    progressPercent,
+    nextTier: nextTierDef
+      ? {
+          tier: nextTierDef.id,
+          label: nextTierDef.label,
+          thresholdPoints: nextTierDef.threshold,
+          pointsRemaining: Math.max(0, nextTierDef.threshold - pointsBalance),
+        }
+      : null,
+    perks: activeTier.perks,
+    breakdown,
+    memberSince: user.createdAtUtc,
+  };
+}
+
+const ORDER_NUMBER_PATTERN = /^ZG-\d{6}(?:-\d{3})?$/;
+
+function buildOrderTrackingDto(order: OrderRecord) {
+  const createdMs = new Date(order.createdAtUtc).getTime();
+  const baseMs = Number.isFinite(createdMs) ? createdMs : Date.now();
+  const giftNote = order.giftWrap
+    ? `Packed inside your ${order.giftWrap.label}${order.giftWrap.hidePrices ? " with prices hidden on slip" : ""}.`
+    : "Wrapped neatly in unbleached kraft paper at our local hub.";
+
+  const STAGES: ReadonlyArray<{
+    key: string;
+    label: string;
+    description: string;
+    detail: string;
+    offsetMinutes: number;
+  }> = [
+    {
+      key: "confirmed",
+      label: "Confirmed",
+      description: "Order received & reserved",
+      detail: `Your parcel was reserved at our ${order.tenantId === "zipgrip-chattogram" ? "Chattogram Hub" : "Dhaka Metro Hub"}.`,
+      offsetMinutes: 0,
+    },
+    {
+      key: "preparing",
+      label: "Curating & packing",
+      description: "Inspected & wrapped with care",
+      detail: giftNote,
+      offsetMinutes: 45,
+    },
+    {
+      key: "out_for_delivery",
+      label: "Out for delivery",
+      description: `With ${order.courierName}`,
+      detail: `Dispatched toward ${order.deliveryArea}. Estimated arrival: ${order.estimatedWindow}.`,
+      offsetMinutes: 150,
+    },
+    {
+      key: "delivered",
+      label: "Delivered",
+      description: "Received at doorstep",
+      detail: `Delivered safely in ${order.deliveryArea}. Thank you for shopping with ZipGrip.`,
+      offsetMinutes: 255,
+    },
+  ];
+
+  const timeline = STAGES.map((stage, idx) => {
+    const status: "completed" | "current" | "upcoming" =
+      idx < order.stageIndex
+        ? "completed"
+        : idx === order.stageIndex
+          ? "current"
+          : "upcoming";
+    const timestampUtc =
+      status === "upcoming"
+        ? null
+        : new Date(baseMs + stage.offsetMinutes * 60_000).toISOString();
+    return {
+      key: stage.key,
+      label: stage.label,
+      description: stage.description,
+      detail: stage.detail,
+      status,
+      timestampUtc,
+    };
+  });
+
+  const currentLabel = STAGES[Math.min(order.stageIndex, STAGES.length - 1)]!.label;
+
+  return {
+    orderNumber: order.orderNumber,
+    tenantId: order.tenantId,
+    status: currentLabel,
+    stageIndex: order.stageIndex,
+    deliveryArea: order.deliveryArea,
+    deliveryZone: order.deliveryZone,
+    estimatedWindow: order.estimatedWindow,
+    courierName: order.courierName,
+    items: order.items,
+    subtotal: order.subtotal,
+    deliveryFee: order.deliveryFee,
+    giftWrapFee: order.giftWrapFee,
+    discountAmount: order.discountAmount ?? 0,
+    promoCode: order.promoCode ?? null,
+    promoLabel: order.promoLabel ?? null,
+    total: order.total,
+    giftWrap: order.giftWrap,
+    createdAtUtc: order.createdAtUtc,
+    timeline,
+  };
+}
+
+function seedRecentOrders(): void {
+  const now = Date.now();
+  const findProduct = (tenantId: string, id: number): OrderItemSummary | null => {
+    const p = PRODUCTS.find((item) => item.tenantId === tenantId && item.id === id);
+    if (!p) return null;
+    return {
+      productId: p.id,
+      name: p.name,
+      quantity: 1,
+      imageUrl: p.imageUrl,
+      unitPrice: p.price,
+    };
+  };
+
+  const dhakaItems1 = [findProduct("zipgrip-dhaka", 5), findProduct("zipgrip-dhaka", 11)].filter(
+    (x): x is OrderItemSummary => Boolean(x)
+  );
+  const dhakaSub1 = dhakaItems1.reduce((acc, i) => acc + i.unitPrice * i.quantity, 0);
+  ordersByNumber.set("ZG-482190", {
+    orderNumber: "ZG-482190",
+    tenantId: "zipgrip-dhaka",
+    userId: "usr_amina",
+    status: "Out for delivery",
+    stageIndex: 2,
+    deliveryArea: "Gulshan, Dhaka",
+    deliveryZone: "inside_metro",
+    estimatedWindow: "Today by 6:00 PM",
+    courierName: "ZipGrip Atelier Courier",
+    items: dhakaItems1,
+    subtotal: dhakaSub1,
+    deliveryFee: 80,
+    giftWrapFee: 180,
+    total: dhakaSub1 + 80 + 180,
+    giftWrap: {
+      style: "signature_ribbon",
+      label: "Signature Ribbon Box",
+      fee: 180,
+      recipientName: "Farhana",
+      senderName: "Amina",
+      message: "For calm evenings and soft mornings.",
+      hidePrices: true,
+    },
+    createdAtUtc: new Date(now - 3 * 3_600_000).toISOString(),
+  });
+
+  const dhakaItems2 = [findProduct("zipgrip-dhaka", 1), findProduct("zipgrip-dhaka", 3)].filter(
+    (x): x is OrderItemSummary => Boolean(x)
+  );
+  const dhakaSub2 = dhakaItems2.reduce((acc, i) => acc + i.unitPrice * i.quantity, 0);
+  ordersByNumber.set("ZG-481042", {
+    orderNumber: "ZG-481042",
+    tenantId: "zipgrip-dhaka",
+    userId: "usr_amina",
+    status: "Delivered",
+    stageIndex: 3,
+    deliveryArea: "Banani, Dhaka",
+    deliveryZone: "inside_metro",
+    estimatedWindow: "Delivered",
+    courierName: "ZipGrip Atelier Courier",
+    items: dhakaItems2,
+    subtotal: dhakaSub2,
+    deliveryFee: 80,
+    giftWrapFee: 0,
+    total: dhakaSub2 + 80,
+    giftWrap: null,
+    createdAtUtc: new Date(now - 5 * 86_400_000).toISOString(),
+  });
+
+  const ctgItems1 = [findProduct("zipgrip-chattogram", 108)].filter(
+    (x): x is OrderItemSummary => Boolean(x)
+  );
+  const ctgSub1 = ctgItems1.reduce((acc, i) => acc + i.unitPrice * i.quantity, 0);
+  ordersByNumber.set("ZG-582114", {
+    orderNumber: "ZG-582114",
+    tenantId: "zipgrip-chattogram",
+    userId: "usr_amina",
+    status: "Curating & packing",
+    stageIndex: 1,
+    deliveryArea: "Khulshi, Chattogram",
+    deliveryZone: "inside_metro",
+    estimatedWindow: "Tomorrow by 4:00 PM",
+    courierName: "ZipGrip Chattogram Dispatch",
+    items: ctgItems1,
+    subtotal: ctgSub1,
+    deliveryFee: 90,
+    giftWrapFee: 350,
+    total: ctgSub1 + 90 + 350,
+    giftWrap: {
+      style: "velvet_keepsake",
+      label: "Velvet Keepsake Chest",
+      fee: 350,
+      recipientName: "Samira",
+      senderName: "Amina",
+      message: "Congratulations on the new studio.",
+      hidePrices: true,
+    },
+    createdAtUtc: new Date(now - 90 * 60_000).toISOString(),
+  });
+}
+
+seedRecentOrders();
+
+function seedProductReviews(): void {
+  const SEED_REVIEWS: ReadonlyArray<{
+    slug: string;
+    reviews: ReadonlyArray<{
+      authorName: string;
+      rating: number;
+      title: string;
+      comment: string;
+      daysAgo: number;
+      verifiedPurchase: boolean;
+    }>;
+  }> = [
+    {
+      slug: "dutch-process-cocoa-powder",
+      reviews: [
+        {
+          authorName: "Farhana H.",
+          rating: 5,
+          title: "Rich depth for weekend brownies",
+          comment: "Deep colour and smooth roast without bitterness. Sifts cleanly straight into batter and makes wonderful hot chocolate too.",
+          daysAgo: 6,
+          verifiedPurchase: true,
+        },
+        {
+          authorName: "Nusrat J.",
+          rating: 5,
+          title: "Bakery-level flavour at home",
+          comment: "Used this in a two-layer birthday cake and everyone asked which bakery made it. Sealed tightly when it arrived.",
+          daysAgo: 18,
+          verifiedPurchase: true,
+        },
+        {
+          authorName: "Sadia R.",
+          rating: 4,
+          title: "Very good, slightly intense",
+          comment: "A little goes a long way so my tin is lasting months. Arrived the same afternoon nicely wrapped.",
+          daysAgo: 31,
+          verifiedPurchase: true,
+        },
+      ],
+    },
+    {
+      slug: "hydrating-face-serum",
+      reviews: [
+        {
+          authorName: "Tasnim K.",
+          rating: 5,
+          title: "Absorbs softly under sunscreen",
+          comment: "No sticky residue at all even on humid mornings. My skin feels comfortable and hydrated well into the evening.",
+          daysAgo: 4,
+          verifiedPurchase: true,
+        },
+        {
+          authorName: "Zarin T.",
+          rating: 5,
+          title: "Gentle everyday staple",
+          comment: "Zero strong fragrance and plays nicely with my ceramide moisturiser. Already on my second bottle.",
+          daysAgo: 15,
+          verifiedPurchase: true,
+        },
+        {
+          authorName: "Maliha N.",
+          rating: 4,
+          title: "Light and calming",
+          comment: "Takes two drops for the whole face. Wish there were a larger refill size, but the dropper works cleanly.",
+          daysAgo: 28,
+          verifiedPurchase: false,
+        },
+      ],
+    },
+    {
+      slug: "everyday-leather-tote",
+      reviews: [
+        {
+          authorName: "Samira A.",
+          rating: 5,
+          title: "Holds my laptop without losing shape",
+          comment: "The leather feels supple yet structured right out of the dust bag. Straps sit comfortably on the shoulder during commutes.",
+          daysAgo: 9,
+          verifiedPurchase: true,
+        },
+        {
+          authorName: "Nabila C.",
+          rating: 4,
+          title: "Clean minimal silhouette",
+          comment: "Pairs easily with both office wear and casual linen. An extra zipped pouch inside would make it even better.",
+          daysAgo: 24,
+          verifiedPurchase: true,
+        },
+      ],
+    },
+    {
+      slug: "botanical-scented-candle",
+      reviews: [
+        {
+          authorName: "Rifah M.",
+          rating: 5,
+          title: "Subtle fig and warm amber",
+          comment: "Fills the living room gently without feeling overwhelming. Burns evenly right to the edge of the glass.",
+          daysAgo: 5,
+          verifiedPurchase: true,
+        },
+        {
+          authorName: "Tanvir A.",
+          rating: 5,
+          title: "Lovely housewarming gift",
+          comment: "Ordered two — one for a friend and one for our dining table. The kraft wrapping felt genuinely thoughtful.",
+          daysAgo: 19,
+          verifiedPurchase: true,
+        },
+        {
+          authorName: "Fariha S.",
+          rating: 3,
+          title: "Pleasant but light throw",
+          comment: "Works best in a smaller bedroom or study. Beautiful jar that I plan to reuse afterward.",
+          daysAgo: 35,
+          verifiedPurchase: true,
+        },
+      ],
+    },
+    {
+      slug: "newborn-organic-cotton-set",
+      reviews: [
+        {
+          authorName: "Afsana K.",
+          rating: 5,
+          title: "Softest muslin after washing",
+          comment: "We washed the swaddle several times and it only gets softer. Breathable enough for warm afternoons.",
+          daysAgo: 8,
+          verifiedPurchase: true,
+        },
+        {
+          authorName: "Lubna R.",
+          rating: 5,
+          title: "Thoughtful gift for new parents",
+          comment: "Sent this to my sister at the hospital — neat packaging and gentle neutral finish.",
+          daysAgo: 22,
+          verifiedPurchase: true,
+        },
+      ],
+    },
+    {
+      slug: "fresh-seasonal-bouquet",
+      reviews: [
+        {
+          authorName: "Humaira B.",
+          rating: 5,
+          title: "Crisp stems and beautiful wrapping",
+          comment: "Delivered right on time for my mother's birthday. Every bloom stayed fresh for nearly a week in fresh water.",
+          daysAgo: 3,
+          verifiedPurchase: true,
+        },
+        {
+          authorName: "Rafiul I.",
+          rating: 4,
+          title: "Arrived looking like the photo",
+          comment: "Handwritten note card was a lovely touch. Would happily order again for anniversaries.",
+          daysAgo: 14,
+          verifiedPurchase: true,
+        },
+      ],
+    },
+    {
+      slug: "luxury-gift-box",
+      reviews: [
+        {
+          authorName: "Anika Z.",
+          rating: 5,
+          title: "Saved me an entire afternoon",
+          comment: "Everything inside felt cohesive and genuinely curated rather than filler items. Ribbon and presentation were spotless.",
+          daysAgo: 7,
+          verifiedPurchase: true,
+        },
+        {
+          authorName: "Mehedi S.",
+          rating: 5,
+          title: "Well-received anniversary surprise",
+          comment: "Arrived intact with zero crushed corners. Easy experience from selection to doorstep.",
+          daysAgo: 20,
+          verifiedPurchase: true,
+        },
+      ],
+    },
+  ];
+
+  const now = Date.now();
+  for (const product of PRODUCTS) {
+    const seed = SEED_REVIEWS.find((s) => s.slug === product.slug);
+    const items: ReviewRecord[] = seed
+      ? seed.reviews.map((r, idx) => ({
+          id: `rev_${product.tenantId}_${product.id}_${idx + 1}`,
+          tenantId: product.tenantId,
+          productId: product.id,
+          authorName: r.authorName,
+          rating: r.rating,
+          title: r.title,
+          comment: r.comment,
+          verifiedPurchase: r.verifiedPurchase,
+          createdAtUtc: new Date(now - r.daysAgo * 86_400_000).toISOString(),
+        }))
+      : [
+          {
+            id: `rev_${product.tenantId}_${product.id}_1`,
+            tenantId: product.tenantId,
+            productId: product.id,
+            authorName: "Nusrat J.",
+            rating: 5,
+            title: "Thoughtfully packed and reliable",
+            comment: "Exactly as described and carefully wrapped on arrival. Fits effortlessly into our everyday routine.",
+            verifiedPurchase: true,
+            createdAtUtc: new Date(now - (10 + (product.id % 15)) * 86_400_000).toISOString(),
+          },
+        ];
+    reviewsByKey.set(`${product.tenantId}:${product.id}`, items);
+  }
+}
+
+seedProductReviews();
+
+// Optionally seed a sample customer account when configured via environment variable.
+const demoSeedPassword = process.env.DEMO_USER_PASSWORD?.trim();
+
+if (demoSeedPassword && demoSeedPassword.length >= 8) {
+  const demoUser: UserRecord = {
+    id: "usr_amina",
+    fullName: "Amina Rahman",
+    email: "amina@zipgrip.com",
+    role: "customer",
+    passwordHash: hashPassword(demoSeedPassword),
+    createdAtUtc: new Date().toISOString(),
+  };
+  usersById.set(demoUser.id, demoUser);
+  usersByEmail.set(demoUser.email, demoUser);
+}
+
+const TENANT_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
+const CART_ID_PATTERN = /^[A-Za-z0-9_-]{16,64}$/;
+const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+
+// Optionally seed an administrator account from server-side environment variables.
+const envAdminEmail = process.env.ADMIN_EMAIL?.trim().toLowerCase() ?? "";
+const envAdminPassword = process.env.ADMIN_PASSWORD?.trim() ?? "";
+
+if (envAdminEmail && EMAIL_PATTERN.test(envAdminEmail) && envAdminPassword.length >= 8) {
+  const existing = usersByEmail.get(envAdminEmail);
+  if (existing) {
+    existing.role = "admin";
+    existing.passwordHash = hashPassword(envAdminPassword);
+  } else {
+    const adminUser: UserRecord = {
+      id: `usr_admin_${crypto.randomUUID().replace(/-/g, "").slice(0, 12)}`,
+      fullName: "Store Administrator",
+      email: envAdminEmail,
+      role: "admin",
+      passwordHash: hashPassword(envAdminPassword),
+      createdAtUtc: new Date().toISOString(),
+    };
+    usersById.set(adminUser.id, adminUser);
+    usersByEmail.set(adminUser.email, adminUser);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Validation & ProblemDetails Helpers
+// ---------------------------------------------------------------------------
+
+function sendProblem(
+  res: Response,
+  status: number,
+  title: string,
+  detail: string,
+  type?: string
+): Response {
+  return res
+    .status(status)
+    .type("application/problem+json")
+    .json({
+      type: type ?? `https://httpstatuses.io/${status}`,
+      title,
+      status,
+      detail,
+    });
+}
+
+function sendValidationProblem(res: Response, errors: Record<string, string[]>): Response {
+  return res.status(400).type("application/problem+json").json({
+    type: "https://tools.ietf.org/html/rfc9110#section-15.5.1",
+    title: "One or more validation errors occurred.",
+    status: 400,
+    errors,
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Simple Fixed-Window Rate Limiter
+// ---------------------------------------------------------------------------
+
+function createRateLimiter(maxPerMinute: number) {
+  const buckets = new Map<string, { count: number; resetAt: number }>();
+  return (req: Request, res: Response, next: NextFunction): void => {
+    const now = Date.now();
+    const key = req.ip ?? "unknown";
+    const entry = buckets.get(key);
+    if (!entry || entry.resetAt <= now) {
+      buckets.set(key, { count: 1, resetAt: now + 60_000 });
+      next();
+      return;
+    }
+    entry.count += 1;
+    if (entry.count > maxPerMinute) {
+      res.setHeader("Retry-After", String(Math.max(1, Math.ceil((entry.resetAt - now) / 1000))));
+      sendProblem(
+        res,
+        429,
+        "Too many requests",
+        "Rate limit exceeded. Please wait a moment and try again.",
+        "https://tools.ietf.org/html/rfc6585#section-4"
+      );
+      return;
+    }
+    next();
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Express Application
+// ---------------------------------------------------------------------------
+
+const app = express();
+app.set("trust proxy", 1);
+app.disable("x-powered-by");
+app.use(express.json({ limit: "256kb" }));
+
+// Safe baseline security headers on API responses (avoid X-Frame-Options: DENY on HTML so preview iframe works).
+app.use("/api", (_req, res, next) => {
+  res.setHeader("X-Content-Type-Options", "nosniff");
+  res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
+  next();
+});
+
+// Health endpoints
+app.get("/health/live", (_req, res) => {
+  res.json({ status: "ok" });
+});
+
+app.get("/health/ready", (_req, res) => {
+  res.json({ status: "ok" });
+});
+
+// Tenants (tenant-agnostic listing + route-scoped config)
+app.get("/api/v1/tenants", (_req, res) => {
+  const ordered = [...TENANTS].sort((a, b) => {
+    if (a.id === "zipgrip-dhaka") return -1;
+    if (b.id === "zipgrip-dhaka") return 1;
+    return a.name.localeCompare(b.name);
+  });
+  res.json(ordered);
+});
+
+function paramString(value: string | string[] | undefined): string {
+  if (typeof value === "string") return value;
+  return Array.isArray(value) ? (value[0] ?? "") : "";
+}
+
+app.get("/api/v1/tenants/:tenantId/config", (req, res) => {
+  const tenantId = paramString(req.params.tenantId).trim();
+  if (!TENANT_ID_PATTERN.test(tenantId)) {
+    sendProblem(res, 400, "Invalid tenant", "The supplied tenant identifier is not valid.");
+    return;
+  }
+  const tenant = TENANTS_BY_ID.get(tenantId);
+  if (!tenant) {
+    sendProblem(
+      res,
+      404,
+      "Tenant not found",
+      `No storefront is configured for tenant '${tenantId}'.`,
+      "https://tools.ietf.org/html/rfc9110#section-15.5.5"
+    );
+    return;
+  }
+  res.json(tenant);
+});
+
+// Tenant resolution middleware for all remaining /api/v1/* routes
+app.use("/api/v1", (req: TenantScopedRequest, res: Response, next: NextFunction) => {
+  const rawHeader = req.headers["x-tenant-id"];
+  const tenantId = (Array.isArray(rawHeader) ? rawHeader[0] : rawHeader)?.trim() ?? "";
+  if (!tenantId) {
+    sendProblem(
+      res,
+      400,
+      "Tenant header required",
+      "The X-Tenant-Id header is required for this endpoint."
+    );
+    return;
+  }
+  if (!TENANT_ID_PATTERN.test(tenantId)) {
+    sendProblem(res, 400, "Invalid tenant", "The supplied tenant identifier is not valid.");
+    return;
+  }
+  if (!TENANTS_BY_ID.has(tenantId)) {
+    sendProblem(
+      res,
+      404,
+      "Tenant not found",
+      `No storefront is configured for tenant '${tenantId}'.`,
+      "https://tools.ietf.org/html/rfc9110#section-15.5.5"
+    );
+    return;
+  }
+  req.tenantId = tenantId;
+  next();
+});
+
+// ---------------------------------------------------------------------------
+// Catalog Routes
+// ---------------------------------------------------------------------------
+
+function toProductDto(p: ProductRecord) {
+  return {
+    id: p.id,
+    slug: p.slug,
+    name: p.name,
+    categoryId: p.categoryId,
+    subcategory: p.subcategory,
+    price: p.price,
+    tag: p.tag,
+    imageUrl: p.imageUrl,
+    description: p.description,
+    inStock: p.inStock,
+  };
+}
+
+app.get("/api/v1/products", (req: TenantScopedRequest, res: Response) => {
+  const tenantId = req.tenantId!;
+  const category = typeof req.query.category === "string" ? req.query.category.trim() : "";
+  const subcategory = typeof req.query.subcategory === "string" ? req.query.subcategory.trim() : "";
+  const search = typeof req.query.search === "string" ? req.query.search.trim().toLowerCase() : "";
+
+  let items = PRODUCTS.filter((p) => p.tenantId === tenantId);
+
+  if (category && category.toLowerCase() !== "all") {
+    const catLower = category.toLowerCase();
+    items = items.filter((p) => p.categoryId === catLower);
+  }
+  if (subcategory && subcategory.toLowerCase() !== "all") {
+    items = items.filter((p) => p.subcategory === subcategory);
+  }
+  if (search) {
+    items = items.filter(
+      (p) =>
+        p.name.toLowerCase().includes(search) ||
+        p.description.toLowerCase().includes(search) ||
+        p.tag.toLowerCase().includes(search) ||
+        p.subcategory.toLowerCase().includes(search)
+    );
+  }
+
+  items.sort((a, b) => a.id - b.id);
+  res.json(items.map(toProductDto));
+});
+
+app.get("/api/v1/products/:productId", (req: TenantScopedRequest, res: Response) => {
+  const tenantId = req.tenantId!;
+  const rawId = paramString(req.params.productId);
+  if (!/^\d+$/.test(rawId)) {
+    sendProblem(
+      res,
+      404,
+      "Product not found",
+      `Product ${rawId} is not available in this storefront.`,
+      "https://tools.ietf.org/html/rfc9110#section-15.5.5"
+    );
+    return;
+  }
+  const productId = Number.parseInt(rawId, 10);
+  const product = PRODUCTS.find((p) => p.tenantId === tenantId && p.id === productId);
+  if (!product) {
+    sendProblem(
+      res,
+      404,
+      "Product not found",
+      `Product ${productId} is not available in this storefront.`,
+      "https://tools.ietf.org/html/rfc9110#section-15.5.5"
+    );
+    return;
+  }
+  res.json(toProductDto(product));
+});
+
+// ---------------------------------------------------------------------------
+// Customer Reviews Routes
+// ---------------------------------------------------------------------------
+
+const reviewWriteLimiter = createRateLimiter(20);
+const reviewReadLimiter = createRateLimiter(1200);
+const MAX_REVIEWS_PER_PRODUCT = 200;
+
+function stripControlChars(value: string): string {
+  return value.replace(/[\u0000-\u001F\u007F]/g, " ").replace(/\s+/g, " ").trim();
+}
+
+function buildReviewSummary(reviews: ReviewRecord[]) {
+  const totalCount = reviews.length;
+  const counts = [0, 0, 0, 0, 0, 0]; // index 1..5
+  let sum = 0;
+  for (const r of reviews) {
+    if (r.rating >= 1 && r.rating <= 5) {
+      counts[r.rating] = (counts[r.rating] ?? 0) + 1;
+      sum += r.rating;
+    }
+  }
+  const averageRating = totalCount > 0 ? Math.round((sum / totalCount) * 10) / 10 : 0;
+  const breakdown = [5, 4, 3, 2, 1].map((stars) => {
+    const count = counts[stars] ?? 0;
+    const percentage = totalCount > 0 ? Math.round((count / totalCount) * 100) : 0;
+    return { stars, count, percentage };
+  });
+  return { averageRating, totalCount, breakdown };
+}
+
+function toReviewDto(r: ReviewRecord) {
+  return {
+    id: r.id,
+    productId: r.productId,
+    authorName: r.authorName,
+    rating: r.rating,
+    title: r.title,
+    comment: r.comment,
+    verifiedPurchase: r.verifiedPurchase,
+    createdAtUtc: r.createdAtUtc,
+  };
+}
+
+app.get("/api/v1/products/:productId/reviews", reviewReadLimiter, (req: TenantScopedRequest, res: Response) => {
+  const tenantId = req.tenantId!;
+  const rawId = paramString(req.params.productId);
+  if (!/^\d+$/.test(rawId)) {
+    sendProblem(
+      res,
+      404,
+      "Product not found",
+      `Product ${rawId} is not available in this storefront.`,
+      "https://tools.ietf.org/html/rfc9110#section-15.5.5"
+    );
+    return;
+  }
+  const productId = Number.parseInt(rawId, 10);
+  const product = PRODUCTS.find((p) => p.tenantId === tenantId && p.id === productId);
+  if (!product) {
+    sendProblem(
+      res,
+      404,
+      "Product not found",
+      `Product ${productId} is not available in this storefront.`,
+      "https://tools.ietf.org/html/rfc9110#section-15.5.5"
+    );
+    return;
+  }
+
+  const list = [...(reviewsByKey.get(`${tenantId}:${productId}`) ?? [])].sort((a, b) =>
+    b.createdAtUtc.localeCompare(a.createdAtUtc)
+  );
+  res.json({
+    summary: buildReviewSummary(list),
+    reviews: list.map(toReviewDto),
+  });
+});
+
+app.post("/api/v1/products/:productId/reviews", reviewWriteLimiter, (req: TenantScopedRequest, res: Response) => {
+  const tenantId = req.tenantId!;
+  const rawId = paramString(req.params.productId);
+  if (!/^\d+$/.test(rawId)) {
+    sendProblem(
+      res,
+      404,
+      "Product not found",
+      `Product ${rawId} is not available in this storefront.`,
+      "https://tools.ietf.org/html/rfc9110#section-15.5.5"
+    );
+    return;
+  }
+  const productId = Number.parseInt(rawId, 10);
+  const product = PRODUCTS.find((p) => p.tenantId === tenantId && p.id === productId);
+  if (!product) {
+    sendProblem(
+      res,
+      404,
+      "Product not found",
+      `Product ${productId} is not available in this storefront.`,
+      "https://tools.ietf.org/html/rfc9110#section-15.5.5"
+    );
+    return;
+  }
+
+  const body = req.body as Record<string, unknown> | null;
+  if (!body || typeof body !== "object" || Array.isArray(body)) {
+    sendValidationProblem(res, { Body: ["Request body must be a JSON object."] });
+    return;
+  }
+
+  const errors: Record<string, string[]> = {};
+  const authorName = typeof body.authorName === "string" ? stripControlChars(body.authorName) : "";
+  const title = typeof body.title === "string" ? stripControlChars(body.title) : "";
+  const comment = typeof body.comment === "string" ? stripControlChars(body.comment) : "";
+  const rating = body.rating;
+
+  if (authorName.length < 2 || authorName.length > 80) {
+    errors.authorName = ["Please enter your name (2–80 characters)."];
+  }
+  if (typeof rating !== "number" || !Number.isInteger(rating) || rating < 1 || rating > 5) {
+    errors.rating = ["Please choose a rating from 1 to 5 stars."];
+  }
+  if (title.length > 100) {
+    errors.title = ["Headline must be 100 characters or fewer."];
+  }
+  if (comment.length < 10 || comment.length > 1000) {
+    errors.comment = ["Review must be between 10 and 1,000 characters."];
+  }
+
+  if (Object.keys(errors).length > 0) {
+    sendValidationProblem(res, errors);
+    return;
+  }
+
+  const key = `${tenantId}:${productId}`;
+  const current = reviewsByKey.get(key) ?? [];
+  const created: ReviewRecord = {
+    id: `rev_${crypto.randomBytes(6).toString("hex")}`,
+    tenantId,
+    productId,
+    authorName,
+    rating: rating as number,
+    title,
+    comment,
+    verifiedPurchase: false,
+    createdAtUtc: new Date().toISOString(),
+  };
+
+  const next = [created, ...current].slice(0, MAX_REVIEWS_PER_PRODUCT);
+  reviewsByKey.set(key, next);
+
+  res.status(201).json({
+    review: toReviewDto(created),
+    summary: buildReviewSummary(next),
+  });
+});
+
+app.get("/api/v1/bundles", (req: TenantScopedRequest, res: Response) => {
+  const tenantId = req.tenantId!;
+  const tenant = TENANTS_BY_ID.get(tenantId);
+  if (!tenant?.features.bundles_enabled) {
+    sendProblem(
+      res,
+      403,
+      "Bundles unavailable",
+      "The bundles capability is not enabled for this storefront.",
+      "https://tools.ietf.org/html/rfc9110#section-15.5.4"
+    );
+    return;
+  }
+  const bundles = BUNDLES.filter((b) => b.tenantId === tenantId)
+    .sort((a, b) => a.id.localeCompare(b.id))
+    .map((b) => ({
+      id: b.id,
+      name: b.name,
+      subtitle: b.subtitle,
+      description: b.description,
+      imageUrl: b.imageUrl,
+      productIds: b.productIds,
+      bundlePrice: b.bundlePrice,
+      compareAtPrice: b.compareAtPrice,
+      badge: b.badge,
+    }));
+  res.json(bundles);
+});
+
+// ---------------------------------------------------------------------------
+// Cart Routes
+// ---------------------------------------------------------------------------
+
+const cartLimiter = createRateLimiter(3000);
+
+function getValidCartId(req: Request): string | null {
+  const raw = req.headers["x-cart-id"];
+  const cartId = (Array.isArray(raw) ? raw[0] : raw)?.trim() ?? "";
+  return CART_ID_PATTERN.test(cartId) ? cartId : null;
+}
+
+app.get("/api/v1/cart", cartLimiter, (req: TenantScopedRequest, res: Response) => {
+  const cartId = getValidCartId(req);
+  if (!cartId) {
+    sendProblem(
+      res,
+      400,
+      "Invalid cart identifier",
+      "The X-Cart-Id header must be 16-64 URL-safe characters."
+    );
+    return;
+  }
+  const key = `${req.tenantId!}:${cartId}`;
+  res.json({ items: cartsByKey.get(key) ?? [] });
+});
+
+app.put("/api/v1/cart", cartLimiter, (req: TenantScopedRequest, res: Response) => {
+  const cartId = getValidCartId(req);
+  if (!cartId) {
+    sendProblem(
+      res,
+      400,
+      "Invalid cart identifier",
+      "The X-Cart-Id header must be 16-64 URL-safe characters."
+    );
+    return;
+  }
+
+  const body = req.body as { items?: unknown };
+  if (!body || !Array.isArray(body.items)) {
+    sendValidationProblem(res, { Items: ["Items are required."] });
+    return;
+  }
+  if (body.items.length > 50) {
+    sendValidationProblem(res, { Items: ["A bag can contain at most 50 lines."] });
+    return;
+  }
+
+  const seen = new Set<number>();
+  const lines: CartLineDto[] = [];
+  for (const rawItem of body.items) {
+    if (!rawItem || typeof rawItem !== "object") {
+      sendValidationProblem(res, { Items: ["Each bag item must be an object."] });
+      return;
+    }
+    const productId = (rawItem as { productId?: unknown }).productId;
+    const quantity = (rawItem as { quantity?: unknown }).quantity;
+    if (
+      typeof productId !== "number" ||
+      !Number.isInteger(productId) ||
+      productId <= 0 ||
+      typeof quantity !== "number" ||
+      !Number.isInteger(quantity) ||
+      quantity < 1 ||
+      quantity > 20
+    ) {
+      sendValidationProblem(res, {
+        Items: ["Each line must have a valid productId and quantity between 1 and 20."],
+      });
+      return;
+    }
+    if (seen.has(productId)) {
+      sendValidationProblem(res, { Items: ["Duplicate products are not allowed."] });
+      return;
+    }
+    seen.add(productId);
+    lines.push({ productId, quantity });
+  }
+
+  const tenantId = req.tenantId!;
+  const availableIds = new Set(
+    PRODUCTS.filter((p) => p.tenantId === tenantId && p.inStock).map((p) => p.id)
+  );
+  if (lines.some((line) => !availableIds.has(line.productId))) {
+    sendProblem(
+      res,
+      400,
+      "Invalid cart identifier",
+      "One or more bag items are unavailable in this storefront."
+    );
+    return;
+  }
+
+  cartsByKey.set(`${tenantId}:${cartId}`, lines);
+  res.json({ items: lines });
+});
+
+app.delete("/api/v1/cart", cartLimiter, (req: TenantScopedRequest, res: Response) => {
+  const cartId = getValidCartId(req);
+  if (!cartId) {
+    sendProblem(
+      res,
+      400,
+      "Invalid cart identifier",
+      "The X-Cart-Id header must be 16-64 URL-safe characters."
+    );
+    return;
+  }
+  cartsByKey.delete(`${req.tenantId!}:${cartId}`);
+  res.status(204).end();
+});
+
+// ---------------------------------------------------------------------------
+// Order Routes
+// ---------------------------------------------------------------------------
+
+const checkoutLimiter = createRateLimiter(200);
+
+function generateOrderNumber(): string {
+  for (let attempt = 0; attempt < 10; attempt += 1) {
+    const candidate = `ZG-${crypto.randomInt(100000, 1000000)}`;
+    if (!ordersByNumber.has(candidate)) return candidate;
+  }
+  return `ZG-${crypto.randomInt(100000, 1000000)}-${Date.now().toString().slice(-3)}`;
+}
+
+app.get("/api/v1/coupons", checkoutLimiter, (_req: TenantScopedRequest, res: Response) => {
+  res.json({ coupons: PROMO_CODES });
+});
+
+app.post("/api/v1/coupons/validate", checkoutLimiter, (req: TenantScopedRequest, res: Response) => {
+  const tenantId = req.tenantId!;
+  const tenant = TENANTS_BY_ID.get(tenantId)!;
+  const body = (req.body ?? {}) as Record<string, unknown>;
+  const rawCode = typeof body.code === "string" ? body.code : "";
+  const deliveryZone =
+    body.deliveryZone === "outside_metro" ? "outside_metro" : "inside_metro";
+  const deliveryFee =
+    deliveryZone === "outside_metro"
+      ? tenant.deliveryFees.outsideMetro
+      : tenant.deliveryFees.insideMetro;
+
+  let subtotal = 0;
+  if (Array.isArray(body.items) && body.items.length > 0 && body.items.length <= 50) {
+    const tenantProducts = new Map(
+      PRODUCTS.filter((p) => p.tenantId === tenantId).map((p) => [p.id, p])
+    );
+    const seen = new Set<number>();
+    for (const item of body.items) {
+      const productId = (item as { productId?: unknown })?.productId;
+      const quantity = (item as { quantity?: unknown })?.quantity;
+      if (
+        typeof productId === "number" &&
+        Number.isInteger(productId) &&
+        !seen.has(productId) &&
+        typeof quantity === "number" &&
+        Number.isInteger(quantity) &&
+        quantity >= 1 &&
+        quantity <= 20
+      ) {
+        const product = tenantProducts.get(productId);
+        if (product) {
+          seen.add(productId);
+          subtotal += product.price * quantity;
+        }
+      }
+    }
+  } else if (typeof body.subtotal === "number" && Number.isFinite(body.subtotal)) {
+    subtotal = Math.max(0, Math.min(10_000_000, Math.round(body.subtotal)));
+  }
+
+  const result = evaluatePromoCode(rawCode, subtotal, deliveryFee, tenant.currencySymbol);
+  res.json(result);
+});
+
+app.post("/api/v1/orders", checkoutLimiter, (req: TenantScopedRequest, res: Response) => {
+  const tenantId = req.tenantId!;
+  const tenant = TENANTS_BY_ID.get(tenantId)!;
+  const body = (req.body ?? {}) as Record<string, unknown>;
+  const errors: Record<string, string[]> = {};
+
+  const customerName = typeof body.customerName === "string" ? body.customerName.trim() : "";
+  if (customerName.length < 2) {
+    errors.CustomerName = ["Full name must be at least 2 characters."];
+  } else if (customerName.length > 120) {
+    errors.CustomerName = ["Full name must be at most 120 characters."];
+  }
+
+  const customerPhone = typeof body.customerPhone === "string" ? body.customerPhone.trim() : "";
+  const phoneDigits = customerPhone.replace(/\D/g, "").length;
+  if (phoneDigits < 10 || phoneDigits > 15) {
+    errors.CustomerPhone = ["Enter a valid 10+ digit mobile number."];
+  }
+
+  const customerEmail =
+    typeof body.customerEmail === "string" ? body.customerEmail.trim() : "";
+  if (customerEmail && (!EMAIL_PATTERN.test(customerEmail) || customerEmail.length > 256)) {
+    errors.CustomerEmail = ["Enter a valid email address."];
+  }
+
+  const address = typeof body.address === "string" ? body.address.trim() : "";
+  if (address.length < 4 || address.length > 250) {
+    errors.Address = ["Street address is required."];
+  }
+
+  const area = typeof body.area === "string" ? body.area.trim() : "";
+  if (area.length < 2 || area.length > 120) {
+    errors.Area = ["Area or Thana is required."];
+  }
+
+  const district = typeof body.district === "string" ? body.district.trim() : "";
+  if (district.length < 1 || district.length > 80) {
+    errors.District = ["Select a delivery district."];
+  }
+
+  const deliveryNote =
+    typeof body.deliveryNote === "string" ? body.deliveryNote.trim() : null;
+  if (deliveryNote && deliveryNote.length > 500) {
+    errors.DeliveryNote = ["Delivery note must be at most 500 characters."];
+  }
+
+  const deliveryZone = body.deliveryZone;
+  if (deliveryZone !== "inside_metro" && deliveryZone !== "outside_metro") {
+    errors.DeliveryZone = ["Select a valid delivery zone."];
+  }
+
+  const paymentMethod = body.paymentMethod;
+  if (paymentMethod !== "cash_on_delivery") {
+    errors.PaymentMethod = [
+      "Online payment is not available yet. Choose Cash on Delivery.",
+    ];
+  }
+
+  const rawItems = body.items;
+  const parsedItems: CartLineDto[] = [];
+  if (!Array.isArray(rawItems) || rawItems.length === 0) {
+    errors.Items = ["Your bag must contain at least one item."];
+  } else if (rawItems.length > 50) {
+    errors.Items = ["Too many order lines."];
+  } else {
+    const seen = new Set<number>();
+    for (const item of rawItems) {
+      const productId = (item as { productId?: unknown })?.productId;
+      const quantity = (item as { quantity?: unknown })?.quantity;
+      if (
+        typeof productId !== "number" ||
+        !Number.isInteger(productId) ||
+        productId <= 0 ||
+        typeof quantity !== "number" ||
+        !Number.isInteger(quantity) ||
+        quantity < 1 ||
+        quantity > 20
+      ) {
+        errors.Items = ["Each order item must have a valid product and quantity (1–20)."];
+        break;
+      }
+      if (seen.has(productId)) {
+        errors.Items = ["Duplicate products are not allowed."];
+        break;
+      }
+      seen.add(productId);
+      parsedItems.push({ productId, quantity });
+    }
+  }
+
+  const rawGiftWrapStyle =
+    body.giftWrapStyle === undefined || body.giftWrapStyle === null
+      ? "none"
+      : body.giftWrapStyle;
+  let giftWrapStyle: "none" | "signature_ribbon" | "velvet_keepsake" = "none";
+  if (
+    rawGiftWrapStyle === "none" ||
+    rawGiftWrapStyle === "signature_ribbon" ||
+    rawGiftWrapStyle === "velvet_keepsake"
+  ) {
+    giftWrapStyle = rawGiftWrapStyle;
+  } else {
+    errors.GiftWrapStyle = ["Select a valid gift-wrapping option."];
+  }
+
+  const sanitizeCardMessage = (value: string): string =>
+    value
+      .replace(/\r\n/g, "\n")
+      .replace(/\r/g, "\n")
+      .replace(/[\u0000-\u0009\u000B-\u001F\u007F]/g, " ")
+      .replace(/[^\S\n]+/g, " ")
+      .replace(/\n{3,}/g, "\n\n")
+      .trim();
+
+  const rawGiftWrap =
+    body.giftWrap && typeof body.giftWrap === "object" && !Array.isArray(body.giftWrap)
+      ? (body.giftWrap as Record<string, unknown>)
+      : null;
+
+  const giftRecipient =
+    typeof rawGiftWrap?.recipientName === "string"
+      ? stripControlChars(rawGiftWrap.recipientName)
+      : "";
+  const giftSender =
+    typeof rawGiftWrap?.senderName === "string"
+      ? stripControlChars(rawGiftWrap.senderName)
+      : "";
+  const giftMessage =
+    typeof rawGiftWrap?.message === "string"
+      ? sanitizeCardMessage(rawGiftWrap.message)
+      : "";
+  const hidePrices =
+    typeof rawGiftWrap?.hidePrices === "boolean" ? rawGiftWrap.hidePrices : true;
+
+  if (giftWrapStyle !== "none") {
+    if (giftRecipient.length > 80) {
+      errors.GiftRecipient = ["Recipient name must be 80 characters or fewer."];
+    }
+    if (giftSender.length > 80) {
+      errors.GiftSender = ["Sender name must be 80 characters or fewer."];
+    }
+    if (giftMessage.length > 280) {
+      errors.GiftMessage = ["Personalized message must be 280 characters or fewer."];
+    }
+  }
+
+  if (Object.keys(errors).length > 0) {
+    sendValidationProblem(res, errors);
+    return;
+  }
+
+  const tenantProducts = new Map(
+    PRODUCTS.filter((p) => p.tenantId === tenantId).map((p) => [p.id, p])
+  );
+  let subtotal = 0;
+  const itemSummaries: OrderItemSummary[] = [];
+  for (const item of parsedItems) {
+    const product = tenantProducts.get(item.productId);
+    if (!product || !product.inStock) {
+      sendValidationProblem(res, {
+        Items: ["One or more items are unavailable in this storefront."],
+      });
+      return;
+    }
+    subtotal += product.price * item.quantity;
+    itemSummaries.push({
+      productId: product.id,
+      name: product.name,
+      quantity: item.quantity,
+      imageUrl: product.imageUrl,
+      unitPrice: product.price,
+    });
+  }
+
+  const deliveryFee =
+    deliveryZone === "outside_metro"
+      ? tenant.deliveryFees.outsideMetro
+      : tenant.deliveryFees.insideMetro;
+
+  const rawPromoCode = typeof body.promoCode === "string" ? body.promoCode.trim() : "";
+  let discountAmount = 0;
+  let appliedPromoCode: string | null = null;
+  let appliedPromoLabel: string | null = null;
+  let productDiscountForLoyalty = 0;
+
+  if (rawPromoCode) {
+    const promoResult = evaluatePromoCode(
+      rawPromoCode,
+      subtotal,
+      deliveryFee,
+      tenant.currencySymbol
+    );
+    if (!promoResult.valid) {
+      sendValidationProblem(res, {
+        PromoCode: [promoResult.message],
+      });
+      return;
+    }
+    discountAmount = promoResult.coupon.discountAmount;
+    appliedPromoCode = promoResult.coupon.code;
+    appliedPromoLabel = promoResult.coupon.label;
+    if (!promoResult.coupon.deliveryWaived) {
+      productDiscountForLoyalty = discountAmount;
+    }
+  }
+
+  const giftWrapSpec = GIFT_WRAP_OPTIONS[giftWrapStyle];
+  const giftWrapFee = giftWrapSpec.fee;
+  const giftWrap: GiftWrapDetails | null =
+    giftWrapStyle === "none"
+      ? null
+      : {
+          style: giftWrapStyle,
+          label: giftWrapSpec.label,
+          fee: giftWrapFee,
+          recipientName: giftRecipient,
+          senderName: giftSender,
+          message: giftMessage,
+          hidePrices,
+        };
+
+  let authenticatedUser: UserRecord | undefined;
+  const orderAuth = req.headers.authorization;
+  if (orderAuth && orderAuth.startsWith("Bearer ")) {
+    const verified = verifyJwt(orderAuth.slice(7).trim());
+    authenticatedUser = verified ? usersById.get(verified.sub) : undefined;
+  }
+
+  const orderNumber = generateOrderNumber();
+  const order: OrderRecord = {
+    orderNumber,
+    tenantId,
+    userId: authenticatedUser?.id ?? null,
+    status: "Confirmed",
+    stageIndex: 0,
+    deliveryArea: `${area}, ${district}`,
+    deliveryZone: deliveryZone as "inside_metro" | "outside_metro",
+    estimatedWindow:
+      deliveryZone === "inside_metro" ? "Same-day within 4–6 hours" : "2–3 business days",
+    courierName:
+      tenantId === "zipgrip-chattogram"
+        ? "ZipGrip Chattogram Dispatch"
+        : "ZipGrip Atelier Courier",
+    items: itemSummaries,
+    subtotal,
+    deliveryFee,
+    giftWrapFee,
+    discountAmount,
+    promoCode: appliedPromoCode,
+    promoLabel: appliedPromoLabel,
+    total: Math.max(0, subtotal + deliveryFee + giftWrapFee - discountAmount),
+    giftWrap,
+    createdAtUtc: new Date().toISOString(),
+  };
+  ordersByNumber.set(orderNumber, order);
+
+  if (authenticatedUser) {
+    const loyalty = getOrInitLoyalty(authenticatedUser.id);
+    const earned = Math.max(0, Math.floor((subtotal - productDiscountForLoyalty + giftWrapFee) / 10));
+    loyalty.purchasePoints += earned;
+  }
+
+  // Clear associated cart if X-Cart-Id was sent.
+  const cartId = getValidCartId(req);
+  if (cartId) {
+    cartsByKey.delete(`${tenantId}:${cartId}`);
+  }
+
+  res
+    .status(201)
+    .location(`/api/v1/orders/${orderNumber}`)
+    .json(buildOrderTrackingDto(order));
+});
+
+app.get("/api/v1/orders", checkoutLimiter, (req: TenantScopedRequest, res: Response) => {
+  const authHeader = req.headers.authorization;
+  if (!authHeader || !authHeader.startsWith("Bearer ")) {
+    sendProblem(
+      res,
+      401,
+      "Unauthorized",
+      "A valid bearer access token is required to view your recent orders.",
+      "https://tools.ietf.org/html/rfc9110#section-15.5.2"
+    );
+    return;
+  }
+  const verified = verifyJwt(authHeader.slice(7).trim());
+  const user = verified ? usersById.get(verified.sub) : undefined;
+  if (!user) {
+    sendProblem(
+      res,
+      401,
+      "Unauthorized",
+      "Your session is no longer valid. Please sign in again.",
+      "https://tools.ietf.org/html/rfc9110#section-15.5.2"
+    );
+    return;
+  }
+
+  const tenantId = req.tenantId!;
+  const matching = [...ordersByNumber.values()]
+    .filter((o) => o.tenantId === tenantId && o.userId === user.id)
+    .sort((a, b) => b.createdAtUtc.localeCompare(a.createdAtUtc))
+    .slice(0, 15)
+    .map(buildOrderTrackingDto);
+
+  res.json(matching);
+});
+
+app.get("/api/v1/orders/:orderNumber", checkoutLimiter, (req: TenantScopedRequest, res: Response) => {
+  const tenantId = req.tenantId!;
+  const orderNumber = paramString(req.params.orderNumber).trim().toUpperCase();
+  if (!ORDER_NUMBER_PATTERN.test(orderNumber)) {
+    sendProblem(
+      res,
+      400,
+      "Invalid order number",
+      "Order numbers follow the format ZG-123456.",
+      "https://tools.ietf.org/html/rfc9110#section-15.5.1"
+    );
+    return;
+  }
+  const order = ordersByNumber.get(orderNumber);
+  if (!order || order.tenantId !== tenantId) {
+    sendProblem(
+      res,
+      404,
+      "Order not found",
+      `No order '${orderNumber}' exists in this storefront.`,
+      "https://tools.ietf.org/html/rfc9110#section-15.5.5"
+    );
+    return;
+  }
+  res.json(buildOrderTrackingDto(order));
+});
+
+// ---------------------------------------------------------------------------
+// Auth Routes
+// ---------------------------------------------------------------------------
+
+const authLimiter = createRateLimiter(600);
+
+function issueSession(user: UserRecord, tenantId: string, req: Request, res: Response) {
+  const access = createJwt(user);
+  const refreshToken = crypto.randomBytes(48).toString("base64url");
+  const nowMs = Date.now();
+  const expiresAtMs = nowMs + REFRESH_TOKEN_TTL_MS;
+  const tokenHash = hashToken(refreshToken);
+
+  refreshTokensByHash.set(tokenHash, {
+    userId: user.id,
+    tokenHash,
+    createdAtMs: nowMs,
+    expiresAtMs,
+    revokedAtMs: null,
+  });
+
+  setRefreshCookie(req, res, refreshToken, expiresAtMs);
+  return {
+    userId: user.id,
+    fullName: user.fullName,
+    email: user.email,
+    role: user.role,
+    permissions: getRolePermissions(user.role),
+    tenantId,
+    accessToken: access.token,
+    accessTokenExpiresAtUtc: access.expiresAtUtc,
+  };
+}
+
+app.post("/api/v1/auth/register", authLimiter, (req: TenantScopedRequest, res: Response) => {
+  const body = (req.body ?? {}) as Record<string, unknown>;
+  const errors: Record<string, string[]> = {};
+
+  const fullName = typeof body.fullName === "string" ? body.fullName.trim() : "";
+  if (fullName.length < 2) {
+    errors.FullName = ["Full name must be at least 2 characters."];
+  } else if (fullName.length > 120) {
+    errors.FullName = ["Full name must be at most 120 characters."];
+  }
+
+  const email = typeof body.email === "string" ? body.email.trim().toLowerCase() : "";
+  if (!email) {
+    errors.Email = ["Email address is required."];
+  } else if (!EMAIL_PATTERN.test(email) || email.length > 256) {
+    errors.Email = ["Please enter a valid email address."];
+  }
+
+  const password = typeof body.password === "string" ? body.password : "";
+  if (!password) {
+    errors.Password = ["Password is required."];
+  } else if (password.length < 8) {
+    errors.Password = ["Password must be at least 8 characters."];
+  } else if (password.length > 128) {
+    errors.Password = ["Password must be at most 128 characters."];
+  } else if (!/[A-Za-z]/.test(password) || !/\d/.test(password)) {
+    errors.Password = ["Password must include at least one letter and one number."];
+  }
+
+  if (Object.keys(errors).length > 0) {
+    sendValidationProblem(res, errors);
+    return;
+  }
+
+  if (usersByEmail.has(email)) {
+    sendProblem(
+      res,
+      409,
+      "Email already registered",
+      "An account with this email address already exists. Sign in instead.",
+      "https://tools.ietf.org/html/rfc9110#section-15.5.10"
+    );
+    return;
+  }
+
+  const user: UserRecord = {
+    id: `usr_${crypto.randomUUID().replace(/-/g, "")}`,
+    fullName,
+    email,
+    role: "customer",
+    passwordHash: hashPassword(password),
+    createdAtUtc: new Date().toISOString(),
+  };
+  usersById.set(user.id, user);
+  usersByEmail.set(user.email, user);
+
+  const session = issueSession(user, req.tenantId!, req, res);
+  res.status(201).location("/api/v1/auth/me").json(session);
+});
+
+app.post("/api/v1/auth/login", authLimiter, (req: TenantScopedRequest, res: Response) => {
+  const body = (req.body ?? {}) as Record<string, unknown>;
+  const errors: Record<string, string[]> = {};
+
+  const email = typeof body.email === "string" ? body.email.trim().toLowerCase() : "";
+  if (!email) {
+    errors.Email = ["Email address is required."];
+  } else if (!EMAIL_PATTERN.test(email) || email.length > 256) {
+    errors.Email = ["Please enter a valid email address."];
+  }
+
+  const password = typeof body.password === "string" ? body.password : "";
+  if (!password) {
+    errors.Password = ["Password is required."];
+  } else if (password.length < 8) {
+    errors.Password = ["Password must be at least 8 characters."];
+  } else if (password.length > 128) {
+    errors.Password = ["Password must be at most 128 characters."];
+  }
+
+  if (Object.keys(errors).length > 0) {
+    sendValidationProblem(res, errors);
+    return;
+  }
+
+  const user = usersByEmail.get(email);
+  const hashToCheck = user ? user.passwordHash : DUMMY_PASSWORD_HASH;
+  const passwordValid = verifyPassword(password, hashToCheck);
+
+  if (!user || !passwordValid) {
+    sendProblem(
+      res,
+      401,
+      "Invalid email or password",
+      "The email address or password you entered is incorrect.",
+      "https://tools.ietf.org/html/rfc9110#section-15.5.2"
+    );
+    return;
+  }
+
+  const session = issueSession(user, req.tenantId!, req, res);
+  res.json(session);
+});
+
+app.post("/api/v1/auth/refresh", authLimiter, (req: TenantScopedRequest, res: Response) => {
+  if (!verifySameOriginForCookiePost(req)) {
+    sendProblem(
+      res,
+      403,
+      "Forbidden origin",
+      "Cross-origin refresh requests are not allowed.",
+      "https://tools.ietf.org/html/rfc9110#section-15.5.4"
+    );
+    return;
+  }
+
+  const cookies = parseCookies(req);
+  const refreshToken = cookies[REFRESH_COOKIE_NAME];
+  if (!refreshToken) {
+    clearRefreshCookie(req, res);
+    sendProblem(
+      res,
+      401,
+      "Session expired",
+      "The refresh token is missing, expired, or has already been used. Sign in again.",
+      "https://tools.ietf.org/html/rfc9110#section-15.5.2"
+    );
+    return;
+  }
+
+  const tokenHash = hashToken(refreshToken);
+  const stored = refreshTokensByHash.get(tokenHash);
+  const user = stored ? usersById.get(stored.userId) : undefined;
+  const nowMs = Date.now();
+
+  if (!stored || !user || stored.revokedAtMs !== null || stored.expiresAtMs <= nowMs) {
+    clearRefreshCookie(req, res);
+    sendProblem(
+      res,
+      401,
+      "Session expired",
+      "The refresh token is missing, expired, or has already been used. Sign in again.",
+      "https://tools.ietf.org/html/rfc9110#section-15.5.2"
+    );
+    return;
+  }
+
+  stored.revokedAtMs = nowMs;
+  const session = issueSession(user, req.tenantId!, req, res);
+  res.json(session);
+});
+
+app.post("/api/v1/auth/logout", authLimiter, (req: TenantScopedRequest, res: Response) => {
+  if (!verifySameOriginForCookiePost(req)) {
+    sendProblem(
+      res,
+      403,
+      "Forbidden origin",
+      "Cross-origin logout requests are not allowed.",
+      "https://tools.ietf.org/html/rfc9110#section-15.5.4"
+    );
+    return;
+  }
+
+  const cookies = parseCookies(req);
+  const refreshToken = cookies[REFRESH_COOKIE_NAME];
+  if (refreshToken) {
+    const stored = refreshTokensByHash.get(hashToken(refreshToken));
+    if (stored && stored.revokedAtMs === null) {
+      stored.revokedAtMs = Date.now();
+    }
+  }
+  clearRefreshCookie(req, res);
+  res.status(204).end();
+});
+
+app.get("/api/v1/auth/me", (req: TenantScopedRequest, res: Response) => {
+  const authHeader = req.headers.authorization;
+  if (!authHeader || !authHeader.startsWith("Bearer ")) {
+    sendProblem(
+      res,
+      401,
+      "Unauthorized",
+      "A valid bearer access token is required.",
+      "https://tools.ietf.org/html/rfc9110#section-15.5.2"
+    );
+    return;
+  }
+  const verified = verifyJwt(authHeader.slice(7).trim());
+  const user = verified ? usersById.get(verified.sub) : undefined;
+  if (!user) {
+    sendProblem(
+      res,
+      401,
+      "Account not found",
+      "The authenticated account no longer exists.",
+      "https://tools.ietf.org/html/rfc9110#section-15.5.2"
+    );
+    return;
+  }
+  res.json({
+    userId: user.id,
+    fullName: user.fullName,
+    email: user.email,
+    role: user.role,
+    permissions: getRolePermissions(user.role),
+  });
+});
+
+app.get("/api/v1/auth/loyalty", authLimiter, (req: TenantScopedRequest, res: Response) => {
+  const user = requireBearerUser(req, res);
+  if (!user) return;
+  res.json(buildLoyaltyDto(user));
+});
+
+// ---------------------------------------------------------------------------
+// Dynamic RBAC & Administration Routes
+// ---------------------------------------------------------------------------
+
+const ORDER_STATUS_STAGES: ReadonlyArray<{ status: string; stageIndex: number }> = [
+  { status: "Confirmed", stageIndex: 0 },
+  { status: "Curating & packing", stageIndex: 1 },
+  { status: "Out for delivery", stageIndex: 2 },
+  { status: "Delivered", stageIndex: 3 },
+];
+
+app.get("/api/v1/admin/bootstrap-status", authLimiter, (_req: Request, res: Response) => {
+  const envOverride = Boolean(
+    envAdminEmail && EMAIL_PATTERN.test(envAdminEmail) && envAdminPassword.length >= 8
+  );
+  res.json({
+    adminConfigured: hasAnyAdmin() || envOverride,
+    envOverride,
+    roles: VALID_ROLES.map((role) => ({
+      id: role,
+      label: ROLE_METADATA[role].label,
+      description: ROLE_METADATA[role].description,
+      permissionCount: ROLE_METADATA[role].permissions.length,
+    })),
+  });
+});
+
+app.post("/api/v1/admin/bootstrap", authLimiter, (req: TenantScopedRequest, res: Response) => {
+  const envOverride = Boolean(
+    envAdminEmail && EMAIL_PATTERN.test(envAdminEmail) && envAdminPassword.length >= 8
+  );
+  if (hasAnyAdmin() || envOverride) {
+    sendProblem(
+      res,
+      409,
+      "Administrator already configured",
+      "An administrator account is already active. Please sign in with your administrator credentials.",
+      "https://tools.ietf.org/html/rfc9110#section-15.5.10"
+    );
+    return;
+  }
+
+  const body = (req.body ?? {}) as Record<string, unknown>;
+  const errors: Record<string, string[]> = {};
+
+  const fullName = typeof body.fullName === "string" ? body.fullName.trim() : "";
+  if (fullName.length < 2 || fullName.length > 120) {
+    errors.FullName = ["Full name must be between 2 and 120 characters."];
+  }
+
+  const email = typeof body.email === "string" ? body.email.trim().toLowerCase() : "";
+  if (!EMAIL_PATTERN.test(email) || email.length > 256) {
+    errors.Email = ["Please enter a valid administrator email address."];
+  }
+
+  const password = typeof body.password === "string" ? body.password : "";
+  if (password.length < 8 || password.length > 128 || !/[A-Za-z]/.test(password) || !/\d/.test(password)) {
+    errors.Password = ["Password must be 8–128 characters and include a letter and a number."];
+  }
+
+  if (Object.keys(errors).length > 0) {
+    sendValidationProblem(res, errors);
+    return;
+  }
+
+  const existing = usersByEmail.get(email);
+  let adminUser: UserRecord;
+  if (existing) {
+    existing.fullName = fullName;
+    existing.passwordHash = hashPassword(password);
+    existing.role = "admin";
+    adminUser = existing;
+  } else {
+    adminUser = {
+      id: `usr_admin_${crypto.randomUUID().replace(/-/g, "").slice(0, 12)}`,
+      fullName,
+      email,
+      role: "admin",
+      passwordHash: hashPassword(password),
+      createdAtUtc: new Date().toISOString(),
+    };
+    usersById.set(adminUser.id, adminUser);
+    usersByEmail.set(adminUser.email, adminUser);
+  }
+
+  const session = issueSession(adminUser, req.tenantId!, req, res);
+  res.status(201).json(session);
+});
+
+app.get("/api/v1/admin/overview", authLimiter, (req: TenantScopedRequest, res: Response) => {
+  const user = requireBearerUser(req, res);
+  if (!user) return;
+  if (!userHasPermission(user, "analytics:read") && !userHasPermission(user, "orders:read:all")) {
+    sendProblem(
+      res,
+      403,
+      "Forbidden",
+      "Staff permissions are required to view storefront overview metrics.",
+      "https://tools.ietf.org/html/rfc9110#section-15.5.4"
+    );
+    return;
+  }
+
+  const tenantId = req.tenantId!;
+  const tenantOrders = [...ordersByNumber.values()].filter((o) => o.tenantId === tenantId);
+  const tenantProducts = PRODUCTS.filter((p) => p.tenantId === tenantId);
+  const totalRevenue = tenantOrders.reduce((sum, o) => sum + o.total, 0);
+  const pendingOrders = tenantOrders.filter((o) => o.stageIndex < 3).length;
+  const inStockCount = tenantProducts.filter((p) => p.inStock).length;
+  const outOfStockCount = tenantProducts.length - inStockCount;
+  const subscriberCount = [...circleSubscribers.values()].filter((s) => s.tenantId === tenantId).length;
+
+  const roleCounts: Record<UserRole, number> = {
+    customer: 0,
+    support: 0,
+    manager: 0,
+    admin: 0,
+  };
+  for (const u of usersById.values()) {
+    roleCounts[u.role] += 1;
+  }
+
+  res.json({
+    tenantId,
+    totalOrders: tenantOrders.length,
+    pendingOrders,
+    totalRevenue: userHasPermission(user, "analytics:read") ? totalRevenue : null,
+    totalProducts: tenantProducts.length,
+    inStockCount,
+    outOfStockCount,
+    subscriberCount: userHasPermission(user, "subscribers:read") ? subscriberCount : null,
+    userCount: userHasPermission(user, "users:read") ? usersById.size : null,
+    roleCounts: userHasPermission(user, "users:read") ? roleCounts : null,
+  });
+});
+
+app.get("/api/v1/admin/orders", authLimiter, (req: TenantScopedRequest, res: Response) => {
+  const user = requirePermission("orders:read:all", req, res);
+  if (!user) return;
+
+  const tenantId = req.tenantId!;
+  const statusFilter =
+    typeof req.query.status === "string" ? req.query.status.trim().toLowerCase() : "";
+
+  const orders = [...ordersByNumber.values()]
+    .filter((o) => o.tenantId === tenantId)
+    .filter((o) => !statusFilter || o.status.toLowerCase() === statusFilter)
+    .sort((a, b) => b.createdAtUtc.localeCompare(a.createdAtUtc))
+    .map(buildOrderTrackingDto);
+
+  res.json({
+    orders,
+    stages: ORDER_STATUS_STAGES,
+  });
+});
+
+app.patch(
+  "/api/v1/admin/orders/:orderNumber/status",
+  authLimiter,
+  (req: TenantScopedRequest, res: Response) => {
+    const user = requirePermission("orders:update_status", req, res);
+    if (!user) return;
+
+    const tenantId = req.tenantId!;
+    const orderNumber = paramString(req.params.orderNumber).trim().toUpperCase();
+    const order = ordersByNumber.get(orderNumber);
+    if (!order || order.tenantId !== tenantId) {
+      sendProblem(
+        res,
+        404,
+        "Order not found",
+        `No order '${orderNumber}' exists in this storefront.`,
+        "https://tools.ietf.org/html/rfc9110#section-15.5.5"
+      );
+      return;
+    }
+
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const stageIndex =
+      typeof body.stageIndex === "number" && Number.isInteger(body.stageIndex)
+        ? body.stageIndex
+        : -1;
+    const match = ORDER_STATUS_STAGES.find((s) => s.stageIndex === stageIndex);
+    if (!match) {
+      sendValidationProblem(res, {
+        StageIndex: ["Choose a valid fulfillment stage (0 to 3)."],
+      });
+      return;
+    }
+
+    order.stageIndex = match.stageIndex;
+    order.status = match.status;
+    res.json(buildOrderTrackingDto(order));
+  }
+);
+
+app.patch(
+  "/api/v1/admin/products/:productId",
+  authLimiter,
+  (req: TenantScopedRequest, res: Response) => {
+    const user = requirePermission("catalog:write", req, res);
+    if (!user) return;
+
+    const tenantId = req.tenantId!;
+    const productId = Number(req.params.productId);
+    const product = PRODUCTS.find((p) => p.tenantId === tenantId && p.id === productId);
+    if (!product) {
+      sendProblem(
+        res,
+        404,
+        "Product not found",
+        "The specified product does not exist in this storefront.",
+        "https://tools.ietf.org/html/rfc9110#section-15.5.5"
+      );
+      return;
+    }
+
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    if (body.inStock !== undefined) {
+      if (typeof body.inStock !== "boolean") {
+        sendValidationProblem(res, { InStock: ["Availability must be a boolean."] });
+        return;
+      }
+      product.inStock = body.inStock;
+    }
+
+    if (body.price !== undefined) {
+      const nextPrice = Number(body.price);
+      if (!Number.isFinite(nextPrice) || nextPrice <= 0 || nextPrice > 1_000_000) {
+        sendValidationProblem(res, { Price: ["Price must be between 1 and 1,000,000."] });
+        return;
+      }
+      product.price = Math.round(nextPrice);
+    }
+
+    if (body.tag !== undefined) {
+      if (typeof body.tag !== "string") {
+        sendValidationProblem(res, { Tag: ["Tag must be text."] });
+        return;
+      }
+      const nextTag = body.tag.trim();
+      if (!nextTag || nextTag.length > 40) {
+        sendValidationProblem(res, { Tag: ["Tag must be between 1 and 40 characters."] });
+        return;
+      }
+      product.tag = nextTag;
+    }
+
+    res.json({
+      id: product.id,
+      slug: product.slug,
+      name: product.name,
+      categoryId: product.categoryId,
+      subcategory: product.subcategory,
+      price: product.price,
+      tag: product.tag,
+      imageUrl: product.imageUrl,
+      description: product.description,
+      inStock: product.inStock,
+    });
+  }
+);
+
+app.get("/api/v1/admin/users", authLimiter, (req: TenantScopedRequest, res: Response) => {
+  const user = requirePermission("users:read", req, res);
+  if (!user) return;
+
+  const users = [...usersById.values()]
+    .sort((a, b) => a.createdAtUtc.localeCompare(b.createdAtUtc))
+    .map((u) => {
+      const orderCount = [...ordersByNumber.values()].filter((o) => o.userId === u.id).length;
+      return {
+        userId: u.id,
+        fullName: u.fullName,
+        email: u.email,
+        role: u.role,
+        permissions: getRolePermissions(u.role),
+        createdAtUtc: u.createdAtUtc,
+        orderCount,
+      };
+    });
+
+  res.json({
+    users,
+    roles: VALID_ROLES.map((role) => ({
+      id: role,
+      label: ROLE_METADATA[role].label,
+      description: ROLE_METADATA[role].description,
+      permissions: ROLE_METADATA[role].permissions,
+    })),
+  });
+});
+
+app.patch(
+  "/api/v1/admin/users/:userId/role",
+  authLimiter,
+  (req: TenantScopedRequest, res: Response) => {
+    const actor = requirePermission("users:update_role", req, res);
+    if (!actor) return;
+
+    const targetId = paramString(req.params.userId).trim();
+    const target = usersById.get(targetId);
+    if (!target) {
+      sendProblem(
+        res,
+        404,
+        "User not found",
+        "No user account matches the provided identifier.",
+        "https://tools.ietf.org/html/rfc9110#section-15.5.5"
+      );
+      return;
+    }
+
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    if (!isUserRole(body.role)) {
+      sendValidationProblem(res, {
+        Role: ["Role must be one of: customer, support, manager, admin."],
+      });
+      return;
+    }
+
+    if (target.role === "admin" && body.role !== "admin" && countAdmins() <= 1) {
+      sendProblem(
+        res,
+        409,
+        "Cannot remove last administrator",
+        "At least one administrator account must remain active.",
+        "https://tools.ietf.org/html/rfc9110#section-15.5.10"
+      );
+      return;
+    }
+
+    target.role = body.role;
+    res.json({
+      userId: target.id,
+      fullName: target.fullName,
+      email: target.email,
+      role: target.role,
+      permissions: getRolePermissions(target.role),
+      createdAtUtc: target.createdAtUtc,
+    });
+  }
+);
+
+// ---------------------------------------------------------------------------
+// VIP Price-Drop Notification Alert Routes
+// ---------------------------------------------------------------------------
+
+function isPriceAlertChannel(value: unknown): value is PriceAlertChannel {
+  return value === "email" || value === "sms" || value === "concierge";
+}
+
+app.get("/api/v1/price-alerts", authLimiter, (req: TenantScopedRequest, res: Response) => {
+  const user = requireBearerUser(req, res);
+  if (!user) return;
+
+  const tenantId = req.tenantId!;
+  const alerts = [...priceAlertsByKey.values()]
+    .filter((a) => a.userId === user.id && a.tenantId === tenantId)
+    .sort((a, b) => b.updatedAtUtc.localeCompare(a.updatedAtUtc))
+    .map((record) => {
+      const product = PRODUCTS.find(
+        (p) => p.tenantId === tenantId && p.id === record.productId
+      );
+      return product ? buildPriceAlertDto(record, product) : null;
+    })
+    .filter((dto): dto is NonNullable<typeof dto> => dto !== null);
+
+  res.json(alerts);
+});
+
+app.get(
+  "/api/v1/products/:productId/price-alert",
+  authLimiter,
+  (req: TenantScopedRequest, res: Response) => {
+    const user = requireBearerUser(req, res);
+    if (!user) return;
+
+    const tenantId = req.tenantId!;
+    const productId = Number.parseInt(paramString(req.params.productId), 10);
+    if (!Number.isInteger(productId) || productId <= 0) {
+      sendValidationProblem(res, { ProductId: ["A valid product ID is required."] });
+      return;
+    }
+    const product = PRODUCTS.find((p) => p.tenantId === tenantId && p.id === productId);
+    if (!product) {
+      sendProblem(
+        res,
+        404,
+        "Product not found",
+        `No product '${productId}' exists in this storefront.`,
+        "https://tools.ietf.org/html/rfc9110#section-15.5.5"
+      );
+      return;
+    }
+
+    const record = priceAlertsByKey.get(`${user.id}:${tenantId}:${productId}`);
+    res.json(record ? buildPriceAlertDto(record, product) : null);
+  }
+);
+
+app.put(
+  "/api/v1/products/:productId/price-alert",
+  authLimiter,
+  (req: TenantScopedRequest, res: Response) => {
+    const user = requireBearerUser(req, res);
+    if (!user) return;
+
+    const tenantId = req.tenantId!;
+    const productId = Number.parseInt(paramString(req.params.productId), 10);
+    if (!Number.isInteger(productId) || productId <= 0) {
+      sendValidationProblem(res, { ProductId: ["A valid product ID is required."] });
+      return;
+    }
+    const product = PRODUCTS.find((p) => p.tenantId === tenantId && p.id === productId);
+    if (!product) {
+      sendProblem(
+        res,
+        404,
+        "Product not found",
+        `No product '${productId}' exists in this storefront.`,
+        "https://tools.ietf.org/html/rfc9110#section-15.5.5"
+      );
+      return;
+    }
+
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const errors: Record<string, string[]> = {};
+
+    const targetPrice =
+      typeof body.targetPrice === "number" ? body.targetPrice : Number(body.targetPrice);
+    if (!Number.isFinite(targetPrice) || !Number.isInteger(targetPrice)) {
+      errors.TargetPrice = ["Enter a whole number target price."];
+    } else if (targetPrice <= 0) {
+      errors.TargetPrice = ["Target price must be greater than zero."];
+    } else if (targetPrice >= product.price) {
+      errors.TargetPrice = [
+        `Target price must be below the current price (${product.price}).`,
+      ];
+    }
+
+    const rawChannel = body.channel === undefined ? "email" : body.channel;
+    if (!isPriceAlertChannel(rawChannel)) {
+      errors.Channel = ["Select a valid notification preference."];
+    }
+
+    if (Object.keys(errors).length > 0) {
+      sendValidationProblem(res, errors);
+      return;
+    }
+
+    const key = `${user.id}:${tenantId}:${productId}`;
+    const existing = priceAlertsByKey.get(key);
+    const nowIso = new Date().toISOString();
+
+    const record: PriceAlertRecord = existing
+      ? {
+          ...existing,
+          targetPrice,
+          channel: rawChannel as PriceAlertChannel,
+          updatedAtUtc: nowIso,
+        }
+      : {
+          id: `pa_${crypto.randomUUID().replace(/-/g, "").slice(0, 16)}`,
+          userId: user.id,
+          tenantId,
+          productId,
+          targetPrice,
+          channel: rawChannel as PriceAlertChannel,
+          createdAtUtc: nowIso,
+          updatedAtUtc: nowIso,
+        };
+
+    priceAlertsByKey.set(key, record);
+    res.status(existing ? 200 : 201).json(buildPriceAlertDto(record, product));
+  }
+);
+
+app.delete(
+  "/api/v1/products/:productId/price-alert",
+  authLimiter,
+  (req: TenantScopedRequest, res: Response) => {
+    const user = requireBearerUser(req, res);
+    if (!user) return;
+
+    const tenantId = req.tenantId!;
+    const productId = Number.parseInt(paramString(req.params.productId), 10);
+    if (!Number.isInteger(productId) || productId <= 0) {
+      sendValidationProblem(res, { ProductId: ["A valid product ID is required."] });
+      return;
+    }
+
+    const key = `${user.id}:${tenantId}:${productId}`;
+    if (!priceAlertsByKey.delete(key)) {
+      sendProblem(
+        res,
+        404,
+        "Price alert not found",
+        "No active price-drop alert exists for this product.",
+        "https://tools.ietf.org/html/rfc9110#section-15.5.5"
+      );
+      return;
+    }
+
+    res.status(204).end();
+  }
+);
+
+// ---------------------------------------------------------------------------
+// ZipGrip Circle Newsletter Subscription
+// ---------------------------------------------------------------------------
+
+const circleLimiter = createRateLimiter(30);
+
+app.post("/api/v1/circle/subscribe", circleLimiter, (req: TenantScopedRequest, res: Response) => {
+  const body = (req.body ?? {}) as Record<string, unknown>;
+  const email = typeof body.email === "string" ? body.email.trim().toLowerCase() : "";
+  if (!email || email.length > 256 || !EMAIL_PATTERN.test(email)) {
+    sendValidationProblem(res, { Email: ["Please enter a valid email address."] });
+    return;
+  }
+
+  const tenantId = req.tenantId!;
+  const key = `${tenantId}:${email}`;
+  const existing = circleSubscribers.get(key);
+  if (existing) {
+    res.status(200).json({
+      status: "already_subscribed",
+      email: existing.email,
+      message: "You're already part of the ZipGrip Circle — watch your inbox for new edits.",
+    });
+    return;
+  }
+
+  const record = {
+    email,
+    tenantId,
+    subscribedAtUtc: new Date().toISOString(),
+  };
+  circleSubscribers.set(key, record);
+  res.status(201).json({
+    status: "subscribed",
+    email: record.email,
+    message: "Welcome to the ZipGrip Circle — we'll share new finds and private releases soon.",
+  });
+});
+
+// ---------------------------------------------------------------------------
+// AI Commerce Concierge Agent (Hybrid RAG + Free-Tier Gemini Interactions API)
+// ---------------------------------------------------------------------------
+
+const conciergeLimiter = createRateLimiter(120);
+
+let geminiClient: GoogleGenAI | null = null;
+let cachedGeminiApiKey = "";
+function getGeminiClient(): GoogleGenAI | null {
+  const apiKey = process.env.GEMINI_API_KEY?.trim();
+  if (!apiKey) {
+    geminiClient = null;
+    cachedGeminiApiKey = "";
+    return null;
+  }
+  if (!geminiClient || cachedGeminiApiKey !== apiKey) {
+    geminiClient = new GoogleGenAI({
+      apiKey,
+      httpOptions: { headers: { "User-Agent": "aistudio-build" } },
+    });
+    cachedGeminiApiKey = apiKey;
+  }
+  return geminiClient;
+}
+
+type ConciergeAction = "none" | "open_cart" | "open_tracker" | "open_gift_checkout";
+
+interface ConciergeStructuredReply {
+  reply?: unknown;
+  recommendedProductIds?: unknown;
+  suggestedPrompts?: unknown;
+  action?: unknown;
+}
+
+interface RagSource {
+  id: string;
+  type: "product" | "bundle" | "policy" | "order" | "manual";
+  title: string;
+  snippet: string;
+  productId?: number;
+  manualId?: string;
+}
+
+interface RagChunk extends RagSource {
+  text: string;
+  tokens: string[];
+  price?: number;
+  categoryId?: string;
+  ratingAvg?: number;
+  reviewCount?: number;
+  stockQty?: number;
+  sku?: string;
+}
+
+interface CatalogManualSection {
+  id: string;
+  heading: string;
+  body: string;
+  keywords: string[];
+}
+
+interface CatalogManual {
+  id: string;
+  title: string;
+  category: string;
+  summary: string;
+  relatedSlugs: string[];
+  sections: CatalogManualSection[];
+}
+
+const CATALOG_MANUALS: readonly CatalogManual[] = [
+  {
+    id: "manual-materials-care",
+    title: "Artisan Materials & Care Manual",
+    category: "Care & Longevity",
+    summary: "Proper conditioning, washing, and preservation for leather, silk, linen, ceramic, cotton, and wood.",
+    relatedSlugs: [
+      "everyday-leather-tote",
+      "leather-card-holder",
+      "moms-organiser-tote",
+      "mulberry-silk-scarf",
+      "washed-linen-table-runner",
+      "ceramic-serving-bowl",
+      "newborn-organic-cotton-set",
+      "wooden-learning-blocks",
+    ],
+    sections: [
+      {
+        id: "leather-care",
+        heading: "Full-Grain Leather Care",
+        body: "Wipe gently with a dry, soft cotton cloth after use. Condition every 3–4 months with a neutral beeswax leather balm. Store upright stuffed with acid-free tissue inside its dust bag away from direct sunlight and monsoon humidity.",
+        keywords: ["leather", "tote", "card holder", "organiser", "condition", "clean", "bag", "humidity"],
+      },
+      {
+        id: "silk-linen-care",
+        heading: "Mulberry Silk & Flax Linen",
+        body: "Hand-wash mulberry silk cold (below 30°C) using pH-neutral silk soap; never wring—press flat inside a clean towel and dry in shade. Machine-wash European flax linen on a gentle 30°C cycle; steam lightly while damp for relaxed drape.",
+        keywords: ["silk", "scarf", "linen", "table runner", "wash", "steam", "iron", "care"],
+      },
+      {
+        id: "ceramic-cotton-wood",
+        heading: "Stoneware, Organic Cotton & Beechwood",
+        body: "Hand-wash glazed stoneware bowls with mild dish soap and avoid sudden oven-to-cold thermal shock. Wash GOTS organic cotton muslin on cold gentle cycle before first wear. Wipe beechwood blocks and toys with a damp cloth and light food-safe beeswax oil; never soak.",
+        keywords: ["ceramic", "bowl", "stoneware", "cotton", "baby", "wood", "beechwood", "blocks", "wash", "toy"],
+      },
+    ],
+  },
+  {
+    id: "manual-gold-finishes",
+    title: "Gold & Surface Finishes Guide",
+    category: "Finishes & Craft",
+    summary: "Complete breakdown of our five signature metallic hardware, foil stamping, and unplated matte surface treatments.",
+    relatedSlugs: [
+      "hydrating-face-serum",
+      "botanical-scented-candle",
+      "everyday-leather-tote",
+      "mulberry-silk-scarf",
+      "ceramic-serving-bowl",
+      "luxury-gift-box",
+    ],
+    sections: [
+      {
+        id: "metallic-finishes",
+        heading: "Champagne Gold, Burnished Marigold & Rose Gold Foil",
+        body: "Champagne Gold offers a soft pale sheen on serum droppers, glass caps, and slim clasps. Burnished Marigold is our warm signature foil used on candle lids, parfum caps, and Luxury Gift Boxes. Rose Gold Foil lends a blush metallic stamp to silk trim, cream jars, and memory journals. Buff gently with a microfiber cloth—avoid alcohol or abrasive polishes.",
+        keywords: ["champagne", "burnished", "marigold", "rose gold", "foil", "finish", "gold", "hardware", "polish"],
+      },
+      {
+        id: "brass-natural",
+        heading: "Antique Brass & Unplated Natural Matte",
+        body: "Antique Brass is an aged heritage metal found on leather tote buckles and pantry tea/cocoa tins; it develops a warm natural patina over time. Unplated Natural describes raw, uncoated matte finishes across stoneware ceramics, European flax linen, organic cotton, and beechwood.",
+        keywords: ["antique brass", "brass", "patina", "unplated", "natural", "matte", "finish", "tin"],
+      },
+    ],
+  },
+  {
+    id: "manual-sizing-capacity",
+    title: "Dimensions, Sizing & Gift-Box Capacity Manual",
+    category: "Specs & Fit",
+    summary: "Exact measurements for bags, scarves, candle burn hours, gift packaging fit, and bouquet stem care.",
+    relatedSlugs: [
+      "everyday-leather-tote",
+      "moms-organiser-tote",
+      "mulberry-silk-scarf",
+      "botanical-scented-candle",
+      "luxury-gift-box",
+      "fresh-seasonal-bouquet",
+    ],
+    sections: [
+      {
+        id: "bags-scarf-specs",
+        heading: "Tote Dimensions & Laptop Fit",
+        body: "Everyday Leather Tote measures 38cm W × 29cm H × 13cm D with a 24cm strap drop—fits up to a 14-inch laptop plus bottle and slim journal. Mom's Organiser Tote measures 42cm W × 31cm H × 15cm D with 6 interior pockets and insulated bottle sleeve (fits 15-inch laptop). Mulberry Silk Scarf measures 90cm × 90cm square for neck, hair, or tote-handle styling.",
+        keywords: ["size", "dimension", "dimensions", "laptop", "fit", "strap", "tote", "scarf", "cm", "measurement", "pocket"],
+      },
+      {
+        id: "candle-flowers-specs",
+        heading: "Candle Burn Hours & Seasonal Bouquet Care",
+        body: "Botanical Scented Candle (240g soy wax pour) burns approximately 48–52 hours. Always trim the cotton wick to 5mm before each burn and let the first melt pool reach the rim (about 2 hours) to prevent tunneling. For Fresh Seasonal Bouquets, snip stems diagonally by 2cm, change cool water every 48 hours, and keep out of direct noon sun for 7+ days of freshness.",
+        keywords: ["candle", "burn", "hours", "wick", "tunnel", "bouquet", "flowers", "vase", "water", "fresh", "longevity"],
+      },
+      {
+        id: "gift-box-capacity",
+        heading: "Gift-Wrap Tiers & Box Capacity",
+        body: "Signature Ribbon Box (৳180) holds up to 3 standard items (e.g., serum + candle + silk scarf) wrapped in tissue with silk ribbon. Velvet Keepsake Chest (৳350) accommodates up to 5 items or bulky ceramics/organisers. Both include a cotton personalized message card and optional price-hidden gift slip.",
+        keywords: ["gift box", "capacity", "ribbon", "velvet", "chest", "wrap", "how many", "fit", "card", "hide price"],
+      },
+    ],
+  },
+  {
+    id: "manual-usage-rituals",
+    title: "Skincare, Fragrance & Pantry Usage Manual",
+    category: "Usage & Pairings",
+    summary: "Layering order for beauty essentials, parfum longevity tips, ceremonial matcha ratios, and baking guidance.",
+    relatedSlugs: [
+      "hydrating-face-serum",
+      "nourishing-face-cream",
+      "signature-eau-de-parfum",
+      "ceremonial-matcha-green-tea",
+      "dutch-process-cocoa-powder",
+      "madagascar-vanilla-extract",
+      "dark-chocolate-chips",
+    ],
+    sections: [
+      {
+        id: "beauty-ritual",
+        heading: "Skincare Layering & Parfum Longevity",
+        body: "Apply 2–3 drops of Hydrating Face Serum to slightly damp skin morning and night, wait 30 seconds, then seal with a pearl-sized amount of Nourishing Face Cream. Mist Signature Eau de Parfum 15cm away onto moisturized pulse points (wrists, collarbones) without rubbing for 6–8 hours of warm sillage.",
+        keywords: ["serum", "cream", "layer", "skincare", "routine", "parfum", "perfume", "longevity", "apply", "drops"],
+      },
+      {
+        id: "pantry-usage",
+        heading: "Matcha Whisking & Baking Ratios",
+        body: "Ceremonial Matcha: sift 1 tsp (2g) into a warm bowl, add 70ml water heated to 75–80°C (never boiling), and whisk briskly in a W-motion until velvety foam appears. Dutch-Process Cocoa Powder is alkalized for rich dark cakes, brownies, and hot cocoa—pair with baking powder rather than baking soda unless the recipe includes an acid.",
+        keywords: ["matcha", "tea", "whisk", "temperature", "cocoa", "baking", "brownie", "vanilla", "ratio", "recipe", "dark chocolate"],
+      },
+    ],
+  },
+  {
+    id: "manual-inventory-fulfillment",
+    title: "Inventory, Restock & Hub Fulfillment Manual",
+    category: "Operations & Stock",
+    summary: "How SKU availability, protective fragile crating, same-day dispatch cutoffs, and restock alerts work.",
+    relatedSlugs: ["luxury-gift-box", "celebration-hamper", "fresh-seasonal-bouquet"],
+    sections: [
+      {
+        id: "stock-restock",
+        heading: "Stock Status, Low-Stock Items & Price Alerts",
+        body: "Every ZipGrip SKU tracks live unit counts inside each delivery hub (Dhaka Metro or Chattogram Hub). Items marked Low Stock have 6 or fewer units remaining before the next batch release. VIP ZipGrip Circle members can subscribe to price-drop and restock notifications directly on any product detail page.",
+        keywords: ["stock", "inventory", "available", "low stock", "sku", "restock", "alert", "hub", "dhaka", "chattogram"],
+      },
+      {
+        id: "dispatch-crating",
+        heading: "Dispatch Cutoffs & Fragile Packaging",
+        body: "Orders confirmed before 2:00 PM qualify for same-day metro dispatch inside Dhaka Metro (৳80) and Chattogram Hub (৳90). Outside-metro parcels dispatch next morning via tracked courier (৳130 Dhaka hub / ৳140 Chattogram hub). Ceramics, glass serums, and parfum bottles travel inside double-walled honeycomb cushioning with a free damaged-in-transit replacement promise.",
+        keywords: ["cutoff", "dispatch", "same-day", "fragile", "packaging", "courier", "shipping", "delivery", "replacement"],
+      },
+    ],
+  },
+];
+
+function getProductInventoryMeta(product: ProductRecord): {
+  sku: string;
+  stockQty: number;
+  stockStatus: "in_stock" | "low_stock" | "out_of_stock";
+  manualId: string;
+  materialLabel: string;
+  finishLabel: string;
+} {
+  const hubCode = product.tenantId === "zipgrip-chattogram" ? "CTG" : "DHK";
+  const baseNum = product.id % 100;
+  const sku = `ZG-${hubCode}-${String(baseNum).padStart(3, "0")}`;
+
+  // Deterministic realistic inventory count per tenant + product
+  const hash = [...`${product.tenantId}:${product.slug}`].reduce(
+    (acc, ch) => (acc * 31 + ch.charCodeAt(0)) % 997,
+    7
+  );
+  const stockQty = product.inStock ? 3 + (hash % 24) : 0;
+  const stockStatus: "in_stock" | "low_stock" | "out_of_stock" = !product.inStock
+    ? "out_of_stock"
+    : stockQty <= 6
+      ? "low_stock"
+      : "in_stock";
+
+  const linkedManual =
+    CATALOG_MANUALS.find((m) => m.relatedSlugs.includes(product.slug))?.id ??
+    "manual-materials-care";
+
+  const craftStr = PRODUCT_CRAFT_KEYWORDS[product.slug] ?? "artisan finish";
+  const materialLabel = craftStr.includes("leather")
+    ? "Full-Grain Leather"
+    : craftStr.includes("silk")
+      ? "Mulberry Silk"
+      : craftStr.includes("linen")
+        ? "European Flax Linen"
+        : craftStr.includes("ceramic")
+          ? "Ceramic & Soy Wax"
+          : craftStr.includes("cotton")
+            ? "Organic Cotton"
+            : craftStr.includes("wood")
+              ? "Beechwood & Beeswax"
+              : craftStr.includes("single-origin")
+                ? "Single-Origin Pantry"
+                : "Botanicals & Glass";
+  const finishLabel = craftStr.includes("champagne gold")
+    ? "Champagne Gold"
+    : craftStr.includes("burnished gold")
+      ? "Burnished Marigold"
+      : craftStr.includes("antique brass")
+        ? "Antique Brass"
+        : craftStr.includes("rose gold")
+          ? "Rose Gold Foil"
+          : "Unplated Natural";
+
+  return { sku, stockQty, stockStatus, manualId: linkedManual, materialLabel, finishLabel };
+}
+
+const RAG_STOP_WORDS = new Set([
+  "a", "an", "the", "and", "or", "but", "in", "on", "at", "to", "for", "of",
+  "with", "by", "from", "is", "are", "was", "were", "be", "been", "being",
+  "have", "has", "had", "do", "does", "did", "will", "would", "could", "should",
+  "can", "may", "might", "i", "me", "my", "you", "your", "we", "our", "it",
+  "this", "that", "these", "those", "what", "which", "who", "how", "when", "where",
+  "please", "need", "want", "show", "give", "find", "looking", "help", "tell",
+  "about", "some", "any", "best", "good", "nice", "really", "very", "just",
+]);
+
+const RAG_SYNONYMS: Record<string, string[]> = {
+  gift: ["gifting", "present", "bouquet", "hamper", "box", "celebration", "ribbon", "keepsake", "wrap"],
+  gifts: ["gifting", "present", "bouquet", "hamper", "box", "celebration"],
+  flower: ["bouquet", "bloom", "floral", "gifting", "seasonal"],
+  flowers: ["bouquet", "bloom", "floral", "gifting", "seasonal"],
+  skincare: ["serum", "cream", "beauty", "hydrating", "nourishing", "face", "ritual"],
+  skin: ["serum", "cream", "beauty", "hydrating", "nourishing", "face"],
+  perfume: ["parfum", "fragrance", "scent", "beauty", "eau"],
+  fragrance: ["parfum", "scent", "candle", "beauty"],
+  chocolate: ["cocoa", "cacao", "baking", "dark", "gourmet"],
+  bake: ["baking", "cocoa", "vanilla", "chocolate", "gourmet"],
+  baking: ["cocoa", "vanilla", "chocolate", "gourmet"],
+  tea: ["matcha", "green", "drink", "ceremonial", "gourmet"],
+  bag: ["tote", "leather", "carryall", "organiser", "style"],
+  bags: ["tote", "leather", "carryall", "organiser", "style"],
+  mom: ["mother", "momkids", "organiser", "baby", "family", "cotton", "journal"],
+  mother: ["mom", "momkids", "organiser", "baby", "family"],
+  kid: ["kids", "baby", "children", "wooden", "blocks", "activity", "momkids", "learning"],
+  kids: ["baby", "children", "wooden", "blocks", "activity", "momkids", "learning"],
+  baby: ["newborn", "cotton", "organic", "momkids"],
+  home: ["living", "candle", "ceramic", "bowl", "linen", "runner", "table", "decor"],
+  decor: ["living", "candle", "ceramic", "linen", "bowl"],
+  candle: ["scented", "botanical", "wax", "living", "evening", "ritual"],
+  track: ["tracking", "order", "shipment", "delivery", "courier", "status", "zg"],
+  tracking: ["track", "order", "shipment", "delivery", "courier", "status"],
+  shipping: ["delivery", "fee", "fees", "metro", "express", "same-day", "courier"],
+  delivery: ["shipping", "fee", "fees", "metro", "express", "same-day", "courier"],
+  wrap: ["wrapping", "ribbon", "velvet", "keepsake", "card", "message", "gift"],
+  wrapping: ["wrap", "ribbon", "velvet", "keepsake", "card", "message", "gift"],
+  vip: ["loyalty", "circle", "points", "tier", "alert", "price", "reward", "rewards"],
+  price: ["alert", "drop", "cost", "budget", "taka", "bdt"],
+  bundle: ["bundles", "set", "sets", "save", "pairing", "kit"],
+  bundles: ["bundle", "set", "sets", "save", "pairing", "kit"],
+  silk: ["scarf", "mulberry", "style"],
+  gold: ["champagne", "burnished", "brass", "rose", "foil", "finish"],
+};
+
+const PRODUCT_CRAFT_KEYWORDS: Record<string, string> = {
+  "dutch-process-cocoa-powder": "single-origin pantry cacao antique brass tin",
+  "dark-chocolate-chips": "single-origin pantry burnished gold foil baking",
+  "madagascar-vanilla-extract": "single-origin pantry champagne gold glass bottle",
+  "ceremonial-matcha-green-tea": "single-origin pantry antique brass tin tea",
+  "hydrating-face-serum": "botanicals glass dropper champagne gold skincare",
+  "nourishing-face-cream": "botanicals jar rose gold foil skincare",
+  "signature-eau-de-parfum": "botanicals glass bottle burnished gold fragrance",
+  "everyday-leather-tote": "full-grain leather antique brass hardware bag",
+  "leather-card-holder": "full-grain leather champagne gold slim wallet",
+  "mulberry-silk-scarf": "mulberry silk rose gold foil accent scarf",
+  "botanical-scented-candle": "ceramic soy wax burnished gold foil candle",
+  "ceramic-serving-bowl": "hand-glazed ceramic stoneware unplated natural matte",
+  "washed-linen-table-runner": "european flax linen unplated natural matte table",
+  "newborn-organic-cotton-set": "organic cotton muslin unplated natural matte baby",
+  "moms-organiser-tote": "full-grain leather champagne gold organiser mom",
+  "wooden-learning-blocks": "beechwood organic wood unplated natural matte kids",
+  "kids-creative-activity-set": "organic wood beeswax burnished gold kids",
+  "family-memory-journal": "linen binding rose gold foil keepsake journal",
+  "fresh-seasonal-bouquet": "botanicals fresh blooms rose gold wrap flowers",
+  "luxury-gift-box": "ceramic soy wax burnished gold keepsake gift box",
+  "celebration-hamper": "single-origin pantry champagne gold celebration hamper",
+};
+
+// Expand synonym table with manual, care, sizing, and inventory vocabulary
+Object.assign(RAG_SYNONYMS, {
+  care: ["wash", "clean", "condition", "store", "storage", "manual", "guide", "preserve", "wipe"],
+  clean: ["care", "wash", "wipe", "condition", "manual"],
+  wash: ["care", "clean", "silk", "linen", "cotton", "cold", "manual"],
+  condition: ["leather", "beeswax", "balm", "care", "manual"],
+  size: ["dimension", "dimensions", "fit", "laptop", "cm", "capacity", "measurement", "manual"],
+  dimensions: ["size", "fit", "laptop", "cm", "capacity", "measurement"],
+  fit: ["size", "dimension", "laptop", "capacity", "gift box"],
+  laptop: ["tote", "dimension", "size", "14-inch", "15-inch", "organiser"],
+  burn: ["candle", "hours", "wick", "soy", "wax", "tunnel"],
+  wick: ["candle", "burn", "hours", "trim", "5mm"],
+  stock: ["inventory", "available", "quantity", "units", "sku", "low", "restock"],
+  inventory: ["stock", "available", "quantity", "units", "sku", "low", "restock"],
+  available: ["stock", "inventory", "units", "in stock", "sku"],
+  manual: ["guide", "care", "dimensions", "usage", "spec", "specs"],
+  guide: ["manual", "care", "dimensions", "usage", "finish"],
+  finish: ["champagne", "burnished", "marigold", "antique", "brass", "rose", "unplated", "matte"],
+  brass: ["antique", "patina", "finish", "hardware", "tin"],
+  patina: ["brass", "antique", "finish", "aged"],
+  layer: ["routine", "serum", "cream", "skincare", "apply", "drops"],
+  routine: ["layer", "serum", "cream", "skincare", "ritual"],
+  ratio: ["matcha", "whisk", "cocoa", "baking", "temperature", "tsp"],
+});
+
+function tokenizeRag(input: string): string[] {
+  return input
+    .toLowerCase()
+    .replace(/[^a-z0-9-\s]/g, " ")
+    .split(/\s+/)
+    .map((t) => t.trim())
+    .filter((t) => t.length >= 2 && !RAG_STOP_WORDS.has(t));
+}
+
+function expandRagTokens(tokens: string[]): Set<string> {
+  const expanded = new Set<string>(tokens);
+  for (const tok of tokens) {
+    const syns = RAG_SYNONYMS[tok];
+    if (syns) {
+      for (const s of syns) expanded.add(s);
+    }
+  }
+  return expanded;
+}
+
+function extractBudgetRange(query: string): { min: number | null; max: number | null } {
+  const cleaned = query.replace(/,/g, "").toLowerCase();
+  const underMatch = cleaned.match(/(?:under|below|less than|up to|max|within|budget)\s*(?:৳|bdt|tk|taka)?\s*(\d{3,6})/);
+  const overMatch = cleaned.match(/(?:over|above|more than|min|at least|from)\s*(?:৳|bdt|tk|taka)?\s*(\d{3,6})/);
+  const betweenMatch = cleaned.match(/(?:between)\s*(?:৳|bdt|tk|taka)?\s*(\d{3,6})\s*(?:and|to|-)\s*(?:৳|bdt|tk|taka)?\s*(\d{3,6})/);
+
+  if (betweenMatch) {
+    const a = Number.parseInt(betweenMatch[1] ?? "", 10);
+    const b = Number.parseInt(betweenMatch[2] ?? "", 10);
+    if (Number.isFinite(a) && Number.isFinite(b)) {
+      return { min: Math.min(a, b), max: Math.max(a, b) };
+    }
+  }
+  return {
+    min: overMatch ? Number.parseInt(overMatch[1] ?? "", 10) : null,
+    max: underMatch ? Number.parseInt(underMatch[1] ?? "", 10) : null,
+  };
+}
+
+function detectIntentAction(query: string): ConciergeAction {
+  const q = query.toLowerCase();
+  if (/zg-\d{4,}/.test(q) || /\b(track|tracking|where is my order|order status|shipment|parcel status)\b/.test(q)) {
+    return "open_tracker";
+  }
+  if (/\b(checkout|gift wrap|gift-wrap|ribbon box|velvet chest|message card|place order)\b/.test(q)) {
+    return "open_gift_checkout";
+  }
+  if (/\b(my bag|open bag|view bag|my cart|open cart|view cart|in my bag)\b/.test(q)) {
+    return "open_cart";
+  }
+  return "none";
+}
+
+function buildTenantRagIndex(
+  tenant: TenantConfigDto,
+  tenantProducts: ProductRecord[],
+  tenantBundles: BundleRecord[],
+  query: string
+): RagChunk[] {
+  const chunks: RagChunk[] = [];
+
+  for (const p of tenantProducts) {
+    const key = `${tenant.id}:${p.id}`;
+    const productReviews = reviewsByKey.get(key) ?? [];
+    const reviewCount = productReviews.length;
+    const ratingAvg =
+      reviewCount > 0
+        ? Math.round(
+            (productReviews.reduce((sum, r) => sum + r.rating, 0) / reviewCount) * 10
+          ) / 10
+        : 0;
+    const craft = PRODUCT_CRAFT_KEYWORDS[p.slug] ?? "";
+    const inv = getProductInventoryMeta(p);
+    const stockLabel =
+      inv.stockStatus === "out_of_stock"
+        ? "Out of stock"
+        : inv.stockStatus === "low_stock"
+          ? `Low stock (${inv.stockQty} left)`
+          : `In stock (${inv.stockQty} units)`;
+
+    const text = [
+      p.name,
+      `SKU ${inv.sku}`,
+      stockLabel,
+      p.categoryId,
+      p.subcategory,
+      p.tag,
+      inv.materialLabel,
+      inv.finishLabel,
+      p.description,
+      craft,
+      `${tenant.currencySymbol}${p.price}`,
+      reviewCount > 0 ? `rated ${ratingAvg}/5 from ${reviewCount} reviews` : "",
+    ]
+      .filter(Boolean)
+      .join(" | ");
+
+    chunks.push({
+      id: `product-${p.id}`,
+      type: "product",
+      productId: p.id,
+      manualId: inv.manualId,
+      sku: inv.sku,
+      stockQty: inv.stockQty,
+      title: p.name,
+      snippet: `${inv.sku} · ${stockLabel} · ${tenant.currencySymbol}${p.price} · ${inv.finishLabel}${reviewCount > 0 ? ` · ${ratingAvg}★` : ""}`,
+      text,
+      tokens: tokenizeRag(text),
+      price: p.price,
+      categoryId: p.categoryId,
+      ratingAvg,
+      reviewCount,
+    });
+  }
+
+  // Index every section of every Catalog Manual as fine-grained RAG knowledge chunks
+  for (const manual of CATALOG_MANUALS) {
+    for (const section of manual.sections) {
+      const text = `${manual.title} | ${manual.category} | ${section.heading} | ${section.body} | ${section.keywords.join(" ")}`;
+      chunks.push({
+        id: `manual-${manual.id}-${section.id}`,
+        type: "manual",
+        manualId: manual.id,
+        title: `${section.heading} (${manual.title})`,
+        snippet: section.body.length > 145 ? `${section.body.slice(0, 142).trim()}…` : section.body,
+        text,
+        tokens: tokenizeRag(text),
+      });
+    }
+  }
+
+  if (tenant.features.bundles_enabled) {
+    for (const b of tenantBundles) {
+      const savings = Math.max(0, b.compareAtPrice - b.bundlePrice);
+      const text = `Bundle ${b.name} ${b.subtitle} ${b.description} ${b.badge} ${tenant.currencySymbol}${b.bundlePrice} save ${tenant.currencySymbol}${savings}`;
+      chunks.push({
+        id: `bundle-${b.id}`,
+        type: "bundle",
+        title: `${b.name} (Curated Set)`,
+        snippet: `${tenant.currencySymbol}${b.bundlePrice} (save ${tenant.currencySymbol}${savings}) — ${b.subtitle}`,
+        text,
+        tokens: tokenizeRag(text),
+        price: b.bundlePrice,
+      });
+    }
+  }
+
+  const sampleOrders = tenant.id === "zipgrip-chattogram" ? "ZG-582114" : "ZG-482190, ZG-481042";
+  const policyDocs: Array<{ id: string; title: string; snippet: string; text: string }> = [
+    {
+      id: "policy-delivery",
+      title: "Delivery & Same-Day Dispatch",
+      snippet: `${tenant.regionLabel}: ${tenant.currencySymbol}${tenant.deliveryFees.insideMetro} · Outside metro: ${tenant.currencySymbol}${tenant.deliveryFees.outsideMetro}`,
+      text: `Delivery fees shipping SLA for ${tenant.name}: inside ${tenant.regionLabel} ${tenant.currencySymbol}${tenant.deliveryFees.insideMetro} with same-day dispatch${tenant.features.express_delivery_enabled ? " and express courier slot" : ""}. Outside metro ${tenant.currencySymbol}${tenant.deliveryFees.outsideMetro}. Nationwide tracked parcel delivery.`,
+    },
+    {
+      id: "policy-gift-wrap",
+      title: "Luxury Gift Wrapping & Notes",
+      snippet: `Standard kraft (free) · Signature Ribbon Box (${tenant.currencySymbol}180) · Velvet Keepsake Chest (${tenant.currencySymbol}350)`,
+      text: `Gift wrapping options at checkout: Standard kraft packing free, Signature Ribbon Box ${tenant.currencySymbol}180 with silk bow, Velvet Keepsake Chest ${tenant.currencySymbol}350. Includes personalized cotton message card and optional price-hidden gift receipt slip.`,
+    },
+    {
+      id: "policy-vip",
+      title: "ZipGrip Circle VIP Rewards & Price Alerts",
+      snippet: `1 point per ${tenant.currencySymbol}10 spent · Custom price-drop alerts on every product page`,
+      text: `VIP loyalty program ZipGrip Circle: earn 1 point per ${tenant.currencySymbol}10 spent, welcome bonus points, and review bonus points. Tiers: Circle Member, Atelier Gold, Maison Privé. Members can subscribe to custom price-drop notification alerts on any product detail page via email, SMS, or concierge.`,
+    },
+    {
+      id: "policy-tracking",
+      title: "Order Tracking Guide",
+      snippet: `Track orders live with codes such as ${sampleOrders}`,
+      text: `Order tracking status timeline modal lets shoppers inspect recent purchases in real time using their order number. Sample demo order numbers for ${tenant.name}: ${sampleOrders}.`,
+    },
+    {
+      id: "policy-care",
+      title: "Returns & Atelier Guarantee",
+      snippet: "7-day unopened return & damaged-in-transit replacement promise",
+      text: `ZipGrip care guarantee: sealed unopened items may be exchanged or returned within 7 days of delivery. Any botanical glass, ceramic, or floral order damaged in transit is replaced promptly at no charge.`,
+    },
+  ];
+
+  for (const doc of policyDocs) {
+    chunks.push({
+      id: doc.id,
+      type: "policy",
+      title: doc.title,
+      snippet: doc.snippet,
+      text: doc.text,
+      tokens: tokenizeRag(doc.text),
+    });
+  }
+
+  // If user mentions a specific order number (e.g. ZG-482190), inject its live record
+  const orderMatches = query.toUpperCase().match(/ZG-\d{4,}/g) ?? [];
+  const seenOrders = new Set<string>();
+  for (const code of orderMatches.slice(0, 2)) {
+    if (seenOrders.has(code)) continue;
+    seenOrders.add(code);
+    const order = ordersByNumber.get(code);
+    if (order && order.tenantId === tenant.id) {
+      const itemsText = order.items.map((i) => `${i.quantity}x ${i.name}`).join(", ");
+      const text = `Live order ${order.orderNumber} status ${order.status} area ${order.deliveryArea} courier ${order.courierName} ETA ${order.estimatedWindow} items ${itemsText} total ${tenant.currencySymbol}${order.total}`;
+      chunks.push({
+        id: `order-${order.orderNumber}`,
+        type: "order",
+        title: `Order ${order.orderNumber}`,
+        snippet: `${order.status} · ${order.estimatedWindow} · ${order.deliveryArea}`,
+        text,
+        tokens: tokenizeRag(text),
+      });
+    }
+  }
+
+  return chunks;
+}
+
+function retrieveRagContext(
+  chunks: RagChunk[],
+  query: string,
+  budget: { min: number | null; max: number | null },
+  focusSourceId?: string
+): {
+  topChunks: RagChunk[];
+  topProducts: RagChunk[];
+  sources: RagSource[];
+} {
+  const rawTokens = tokenizeRag(query);
+  const expandedTokens = expandRagTokens(rawTokens);
+  const qLower = query.toLowerCase();
+
+  // Compute IDF across chunks for BM25-style weighting
+  const N = Math.max(1, chunks.length);
+  const docFreq = new Map<string, number>();
+  for (const chunk of chunks) {
+    const uniq = new Set(chunk.tokens);
+    for (const tok of uniq) {
+      docFreq.set(tok, (docFreq.get(tok) ?? 0) + 1);
+    }
+  }
+
+  const scored = chunks.map((chunk) => {
+    let score = 0;
+    const textLower = chunk.text.toLowerCase();
+    const titleLower = chunk.title.toLowerCase();
+
+    if (chunk.type === "order") {
+      score += 40;
+    }
+
+    // Explicit context pin when shopper taps "Ask about this" from the Knowledge Base tab
+    if (
+      focusSourceId &&
+      (chunk.id === focusSourceId || chunk.manualId === focusSourceId)
+    ) {
+      score += 24;
+    }
+
+    for (const tok of rawTokens) {
+      const df = docFreq.get(tok) ?? 1;
+      const idf = Math.log(1 + (N - df + 0.5) / (df + 0.5));
+      const tf = chunk.tokens.filter((t) => t === tok).length;
+      if (tf > 0) {
+        score += idf * ((tf * 2.2) / (tf + 1.2));
+      }
+      if (titleLower.includes(tok)) {
+        score += 2.2;
+      }
+    }
+
+    for (const syn of expandedTokens) {
+      if (rawTokens.includes(syn)) continue;
+      if (titleLower.includes(syn)) {
+        score += 1.4;
+      } else if (textLower.includes(syn)) {
+        score += 0.65;
+      }
+    }
+
+    if (qLower.length >= 4 && titleLower.includes(qLower)) {
+      score += 4;
+    }
+
+    if (typeof chunk.price === "number" && (budget.min !== null || budget.max !== null)) {
+      const inMin = budget.min === null || chunk.price >= budget.min;
+      const inMax = budget.max === null || chunk.price <= budget.max;
+      if (inMin && inMax) {
+        score += 3.5;
+      } else {
+        score -= 4.0;
+      }
+    }
+
+    if (chunk.type === "product" && chunk.ratingAvg && chunk.ratingAvg >= 4.5) {
+      score += 0.4;
+    }
+
+    return { chunk, score };
+  });
+
+  scored.sort((a, b) => b.score - a.score);
+
+  const positive = scored.filter((s) => s.score > 0.2);
+  const topChunks = (positive.length > 0 ? positive : scored).slice(0, 8).map((s) => s.chunk);
+
+  let topProducts = scored
+    .filter((s) => s.chunk.type === "product" && s.score > 0)
+    .slice(0, 3)
+    .map((s) => s.chunk);
+
+  const isPolicyOrManualOnly =
+    topChunks[0]?.type === "order" ||
+    /\b(delivery fee|shipping fee|return policy|track|order status|vip tier|how many points|how do i care|how to care|burn time|wick|wash|dimension|laptop fit)\b/.test(
+      qLower
+    );
+
+  if (topProducts.length === 0 && !isPolicyOrManualOnly) {
+    topProducts = chunks
+      .filter((c) => {
+        if (c.type !== "product") return false;
+        const inMin = budget.min === null || (c.price ?? 0) >= budget.min;
+        const inMax = budget.max === null || (c.price ?? 0) <= budget.max;
+        return inMin && inMax;
+      })
+      .sort((a, b) => (b.ratingAvg ?? 0) - (a.ratingAvg ?? 0) || (a.price ?? 0) - (b.price ?? 0))
+      .slice(0, 3);
+  }
+
+  const sources: RagSource[] = topChunks
+    .slice(0, 4)
+    .map(({ id, type, title, snippet, productId, manualId }) => ({
+      id,
+      type,
+      title,
+      snippet,
+      ...(productId ? { productId } : {}),
+      ...(manualId ? { manualId } : {}),
+    }));
+
+  return { topChunks, topProducts, sources };
+}
+
+function buildSuggestedPrompts(query: string, action: ConciergeAction): string[] {
+  if (action === "open_tracker") {
+    return ["Delivery fees & timing", "Gift ideas under ৳2,500", "Luxury gift-wrap options"];
+  }
+  if (action === "open_gift_checkout") {
+    return ["See Signature Ribbon Box", "Best sellers under ৳2,000", "How VIP points work"];
+  }
+  if (/skincare|beauty|serum|cream|parfum/.test(query.toLowerCase())) {
+    return ["Build a gift box under ৳3,500", "Delivery fees & timing", "Track an order"];
+  }
+  return ["Gift ideas under ৳2,500", "Show luxury gift wrapping", "Track order ZG-482190"];
+}
+
+type FetchLikeResponse = {
+  clone?: () => { text: () => Promise<string> };
+};
+
+async function extractGeminiErrorBody(errObj: Record<string, unknown>): Promise<string> {
+  try {
+    const httpMeta = errObj?.httpMeta as { response?: FetchLikeResponse } | undefined;
+    const directRes = (errObj?.response ?? errObj?.rawResponse) as FetchLikeResponse | undefined;
+    if (typeof errObj?.body === "string" && errObj.body.trim()) {
+      return errObj.body;
+    }
+    if (errObj?.error && typeof errObj.error === "object") {
+      return JSON.stringify(errObj.error);
+    }
+    if (errObj?.data$ && typeof errObj.data$ === "object") {
+      return JSON.stringify(errObj.data$);
+    }
+    if (httpMeta?.response && typeof httpMeta.response.clone === "function") {
+      return await httpMeta.response.clone().text();
+    }
+    if (directRes && typeof directRes.clone === "function") {
+      return await directRes.clone().text();
+    }
+  } catch {
+    return "";
+  }
+  return "";
+}
+
+function parseGeminiErrorDetails(safeBody: string): {
+  apiStatus: string;
+  apiReason: string;
+  apiMessage: string;
+} {
+  let apiStatus = "";
+  let apiReason = "";
+  let apiMessage = "";
+  if (!safeBody) return { apiStatus, apiReason, apiMessage };
+  try {
+    const parsedRaw = JSON.parse(safeBody) as unknown;
+    const first = Array.isArray(parsedRaw) ? parsedRaw[0] : parsedRaw;
+    if (first && typeof first === "object") {
+      const root = first as Record<string, unknown>;
+      const errNode =
+        root.error && typeof root.error === "object"
+          ? (root.error as Record<string, unknown>)
+          : root;
+      if (typeof errNode.status === "string") apiStatus = errNode.status;
+      if (typeof errNode.message === "string") apiMessage = errNode.message;
+      if (Array.isArray(errNode.details)) {
+        for (const d of errNode.details) {
+          if (d && typeof d === "object") {
+            const reason = (d as Record<string, unknown>).reason;
+            if (typeof reason === "string") {
+              apiReason = reason;
+              break;
+            }
+          }
+        }
+      }
+    }
+  } catch {
+    // Non-JSON upstream error body
+  }
+  return { apiStatus, apiReason, apiMessage };
+}
+
+app.get("/api/v1/concierge/knowledge", conciergeLimiter, (req: TenantScopedRequest, res: Response) => {
+  const tenantId = req.tenantId!;
+  const tenant = TENANTS_BY_ID.get(tenantId)!;
+  const tenantProducts = PRODUCTS.filter((p) => p.tenantId === tenantId);
+  const tenantBundles = BUNDLES.filter((b) => b.tenantId === tenantId);
+  const ragIndex = buildTenantRagIndex(tenant, tenantProducts, tenantBundles, "");
+
+  const inventory = tenantProducts.map((p) => {
+    const inv = getProductInventoryMeta(p);
+    const key = `${tenantId}:${p.id}`;
+    const reviewCount = (reviewsByKey.get(key) ?? []).length;
+    return {
+      productId: p.id,
+      sku: inv.sku,
+      name: p.name,
+      categoryId: p.categoryId,
+      subcategory: p.subcategory,
+      price: p.price,
+      tag: p.tag,
+      stockQty: inv.stockQty,
+      stockStatus: inv.stockStatus,
+      materialLabel: inv.materialLabel,
+      finishLabel: inv.finishLabel,
+      manualId: inv.manualId,
+      reviewCount,
+      imageUrl: p.imageUrl,
+    };
+  });
+
+  const inStockCount = inventory.filter((i) => i.stockStatus !== "out_of_stock").length;
+  const lowStockCount = inventory.filter((i) => i.stockStatus === "low_stock").length;
+  const manualSectionCount = CATALOG_MANUALS.reduce((sum, m) => sum + m.sections.length, 0);
+
+  res.json({
+    tenantId,
+    storeName: tenant.name,
+    stats: {
+      productCount: tenantProducts.length,
+      inStockCount,
+      lowStockCount,
+      bundleCount: tenant.features.bundles_enabled ? tenantBundles.length : 0,
+      manualCount: CATALOG_MANUALS.length,
+      manualSectionCount,
+      policyCount: 5,
+      totalChunks: ragIndex.length,
+      lastIndexedAtUtc: new Date().toISOString(),
+    },
+    manuals: CATALOG_MANUALS,
+    inventory,
+  });
+});
+
+app.post("/api/v1/concierge/chat", conciergeLimiter, async (req: TenantScopedRequest, res: Response) => {
+  const body = (req.body ?? {}) as Record<string, unknown>;
+  const rawMessage = typeof body.message === "string" ? body.message.trim() : "";
+  if (!rawMessage) {
+    sendValidationProblem(res, { Message: ["Please enter a message for the concierge."] });
+    return;
+  }
+  if (rawMessage.length > 600) {
+    sendValidationProblem(res, { Message: ["Messages must be 600 characters or fewer."] });
+    return;
+  }
+
+  const tenantId = req.tenantId!;
+  const tenant = TENANTS_BY_ID.get(tenantId)!;
+  const tenantProducts = PRODUCTS.filter((p) => p.tenantId === tenantId);
+  const productsById = new Map(tenantProducts.map((p) => [p.id, p]));
+  const tenantBundles = BUNDLES.filter((b) => b.tenantId === tenantId);
+
+  const sanitizedMessage = stripControlChars(rawMessage);
+  const focusSourceId =
+    typeof body.focusSourceId === "string" && /^[a-z0-9_-]{2,80}$/i.test(body.focusSourceId.trim())
+      ? body.focusSourceId.trim()
+      : undefined;
+  const budget = extractBudgetRange(sanitizedMessage);
+  const inferredAction = detectIntentAction(sanitizedMessage);
+
+  // Hybrid RAG retrieval grounded strictly in inventory, catalog manuals, bundles, reviews, policies & orders
+  const ragIndex = buildTenantRagIndex(tenant, tenantProducts, tenantBundles, sanitizedMessage);
+  const { topChunks, topProducts, sources } = retrieveRagContext(
+    ragIndex,
+    sanitizedMessage,
+    budget,
+    focusSourceId
+  );
+
+  const ragRecommendedProducts = topProducts
+    .map((c) => (c.productId ? productsById.get(c.productId) : undefined))
+    .filter((p): p is ProductRecord => Boolean(p))
+    .map((product) => ({
+      id: product.id,
+      name: product.name,
+      price: product.price,
+      imageUrl: product.imageUrl,
+      tag: product.tag,
+      categoryId: product.categoryId,
+    }));
+
+  const topHit = topChunks[0];
+  const groundedExcerpt =
+    topHit && (topHit.type === "manual" || topHit.type === "policy" || topHit.type === "order")
+      ? `${topHit.title}: ${topHit.snippet}`
+      : undefined;
+
+  const ragFallbackPayload = {
+    recommendedProducts: ragRecommendedProducts,
+    sources,
+    action: inferredAction,
+    suggestedPrompts: buildSuggestedPrompts(sanitizedMessage, inferredAction),
+    ...(groundedExcerpt ? { excerpt: groundedExcerpt } : {}),
+  };
+
+  const ai = getGeminiClient();
+  if (!ai) {
+    res.status(503).type("application/problem+json").json({
+      type: "https://tools.ietf.org/html/rfc9110#section-15.6.4",
+      title: "Concierge AI key not configured",
+      status: 503,
+      detail:
+        "Live AI generation requires GEMINI_API_KEY in Settings > Secrets. Showing matching items and store details below.",
+      ragFallback: ragFallbackPayload,
+    });
+    return;
+  }
+
+  // Sanitize optional conversation history (max 8 recent turns)
+  const rawHistory = Array.isArray(body.history) ? body.history.slice(-8) : [];
+  const historyLines: string[] = [];
+  for (const turn of rawHistory) {
+    if (!turn || typeof turn !== "object") continue;
+    const t = turn as Record<string, unknown>;
+    const role = t.role === "assistant" ? "Concierge" : t.role === "user" ? "Shopper" : null;
+    const text = typeof t.text === "string" ? stripControlChars(t.text).slice(0, 400) : "";
+    if (role && text) historyLines.push(`${role}: ${text}`);
+  }
+
+  // Sanitize optional current bag snapshot
+  const rawCart = Array.isArray(body.cartItems) ? body.cartItems.slice(0, 20) : [];
+  const cartSummary: string[] = [];
+  for (const line of rawCart) {
+    if (!line || typeof line !== "object") continue;
+    const l = line as Record<string, unknown>;
+    const pid = typeof l.productId === "number" ? l.productId : 0;
+    const qty = typeof l.quantity === "number" && Number.isInteger(l.quantity) ? l.quantity : 0;
+    const prod = productsById.get(pid);
+    if (prod && qty > 0) {
+      cartSummary.push(`${qty}x ${prod.name} (${tenant.currencySymbol}${prod.price} each)`);
+    }
+  }
+
+  const retrievedContext = topChunks
+    .map(
+      (c, i) =>
+        `[Source ${i + 1} | ${c.type.toUpperCase()}${c.productId ? ` ID ${c.productId}` : ""}] ${c.title}: ${c.text}`
+    )
+    .join("\n");
+
+  const systemInstruction = [
+    `You are the ZipGrip Atelier AI Shopping Concierge for ${tenant.name} (${tenant.regionLabel}).`,
+    `Your tone is warm, polished, knowledgeable, and concise — like a boutique luxury personal shopper. Never mention internal IDs or source bracket numbers in prose.`,
+    `Ground every factual claim strictly in the RETRIEVED RAG CONTEXT below.`,
+    `RETRIEVED RAG CONTEXT:`,
+    retrievedContext,
+    `Current shopper bag: ${cartSummary.length > 0 ? cartSummary.join(", ") : "empty"}.`,
+    `Rules:`,
+    `1. Answer in 2 to 4 clear, helpful sentences tailored to the shopper's request.`,
+    `2. Populate recommendedProductIds with 0 to 3 exact numeric product IDs from the retrieved PRODUCT sources above (or empty array for pure tracking/policy questions).`,
+    `3. Provide 2 to 3 short, natural suggestedPrompts (under 36 chars each) for the shopper's next tap.`,
+    `4. Set action to "open_tracker" if asking to track an order, "open_cart" if asking to view their bag, "open_gift_checkout" if ready to checkout/gift-wrap, or "none" otherwise.`,
+  ].join("\n");
+
+  const promptInput = [
+    historyLines.length > 0 ? `Recent conversation:\n${historyLines.join("\n")}\n` : "",
+    `Shopper message: ${sanitizedMessage}`,
+  ]
+    .filter(Boolean)
+    .join("\n");
+
+  const runGemini = async (model: string, structured: boolean): Promise<string> => {
+    const interaction = await ai.interactions.create({
+      model,
+      input: structured
+        ? promptInput
+        : `${promptInput}\n\nRespond ONLY with valid JSON: {"reply":"...","recommendedProductIds":[...],"suggestedPrompts":["..."],"action":"none|open_cart|open_tracker|open_gift_checkout"}`,
+      system_instruction: systemInstruction,
+      ...(structured
+        ? {
+            generation_config: {
+              thinking_level: "minimal",
+            },
+            response_format: {
+              type: "text" as const,
+              mime_type: "application/json" as const,
+              schema: {
+                type: "object",
+                properties: {
+                  reply: {
+                    type: "string",
+                    description: "Warm, concise 2-4 sentence response for the shopper.",
+                  },
+                  recommendedProductIds: {
+                    type: "array",
+                    items: { type: "integer" },
+                    description: "Up to 3 exact product IDs from the retrieved context.",
+                  },
+                  suggestedPrompts: {
+                    type: "array",
+                    items: { type: "string" },
+                    description: "2-3 concise follow-up prompt suggestions.",
+                  },
+                  action: {
+                    type: "string",
+                    enum: ["none", "open_cart", "open_tracker", "open_gift_checkout"],
+                    description: "Optional storefront action shortcut.",
+                  },
+                },
+                required: ["reply", "recommendedProductIds", "suggestedPrompts", "action"],
+              },
+            },
+          }
+        : {}),
+      store: false,
+    });
+    return (interaction.output_text ?? "{}")
+      .replace(/^```json\s*/i, "")
+      .replace(/^```\s*/i, "")
+      .replace(/```$/i, "")
+      .trim();
+  };
+
+  try {
+    let rawText = "{}";
+    let usedModel = "gemini-helium";
+    try {
+      rawText = await runGemini("gemini-helium", true);
+    } catch (innerErr) {
+      const innerErrObj = innerErr as Record<string, unknown>;
+      const innerStatus = typeof innerErrObj?.status === "number" ? innerErrObj.status : 0;
+      const innerMsg = innerErr instanceof Error ? innerErr.message : String(innerErr);
+      const innerBody = await extractGeminiErrorBody(innerErrObj);
+      const innerCombined = `${innerMsg} ${innerBody}`;
+      const isAuthFailure =
+        innerStatus === 401 ||
+        innerStatus === 403 ||
+        innerCombined.includes("API_KEY_INVALID") ||
+        innerCombined.includes("API key not valid") ||
+        innerCombined.includes("PERMISSION_DENIED") ||
+        innerCombined.includes("UNAUTHENTICATED");
+
+      if (isAuthFailure) {
+        throw innerErr;
+      }
+
+      if (innerStatus === 404 || innerMsg.includes("404")) {
+        usedModel = "gemini-3.5-flash-lite";
+        rawText = await runGemini("gemini-3.5-flash-lite", false);
+      } else if (innerStatus === 400 || innerMsg.includes("400")) {
+        rawText = await runGemini("gemini-helium", false);
+      } else {
+        throw innerErr;
+      }
+    }
+
+    let parsed: ConciergeStructuredReply = {};
+    try {
+      parsed = JSON.parse(rawText) as ConciergeStructuredReply;
+    } catch {
+      parsed = { reply: rawText };
+    }
+
+    const reply =
+      typeof parsed.reply === "string" && parsed.reply.trim()
+        ? parsed.reply.trim().slice(0, 1200)
+        : "I'd love to help curate something thoughtful from our collection. What occasion or mood are you shopping for?";
+
+    const rawIds = Array.isArray(parsed.recommendedProductIds) ? parsed.recommendedProductIds : [];
+    const seenIds = new Set<number>();
+    const recommendedProducts = [];
+    for (const candidate of rawIds) {
+      const id = typeof candidate === "number" ? candidate : Number(candidate);
+      if (!Number.isInteger(id) || seenIds.has(id)) continue;
+      const product = productsById.get(id);
+      if (!product) continue;
+      seenIds.add(id);
+      recommendedProducts.push({
+        id: product.id,
+        name: product.name,
+        price: product.price,
+        imageUrl: product.imageUrl,
+        tag: product.tag,
+        categoryId: product.categoryId,
+      });
+      if (recommendedProducts.length >= 3) break;
+    }
+
+    const suggestedPrompts = (Array.isArray(parsed.suggestedPrompts) ? parsed.suggestedPrompts : [])
+      .filter((s): s is string => typeof s === "string" && s.trim().length > 0)
+      .map((s) => s.trim().slice(0, 48))
+      .slice(0, 3);
+
+    const action: ConciergeAction =
+      parsed.action === "open_cart" ||
+      parsed.action === "open_tracker" ||
+      parsed.action === "open_gift_checkout"
+        ? parsed.action
+        : inferredAction;
+
+    res.json({
+      reply,
+      recommendedProducts: recommendedProducts.length > 0 ? recommendedProducts : ragRecommendedProducts,
+      suggestedPrompts:
+        suggestedPrompts.length > 0
+          ? suggestedPrompts
+          : buildSuggestedPrompts(sanitizedMessage, action),
+      action,
+      sources,
+      mode: "gemini-rag",
+      model: usedModel,
+    });
+  } catch (err) {
+    const errObj = err as Record<string, unknown>;
+    const status =
+      typeof errObj?.status === "number"
+        ? errObj.status
+        : typeof errObj?.statusCode === "number"
+          ? errObj.statusCode
+          : 502;
+    const msg = err instanceof Error ? err.message : String(err);
+
+    const upstreamBody = await extractGeminiErrorBody(errObj);
+
+    const redact = (value: string) =>
+      value
+        .replace(/AIza[0-9A-Za-z_-]{10,}/g, "[REDACTED_KEY]")
+        .replace(/key=[^&\s"']+/gi, "key=[REDACTED]")
+        .slice(0, 600);
+
+    const safeBody = redact(upstreamBody);
+    const safeMsg = redact(msg);
+    const combined = `${safeMsg} ${safeBody}`;
+
+    const { apiStatus, apiReason, apiMessage } = parseGeminiErrorDetails(safeBody);
+    const cleanSummary = redact(apiMessage || safeMsg.replace(/\{.*"httpMeta".*\}$/, "").trim() || `HTTP ${status}`);
+
+    const isInvalidKeyOrAuth =
+      status === 401 ||
+      status === 403 ||
+      apiReason === "API_KEY_INVALID" ||
+      apiStatus === "PERMISSION_DENIED" ||
+      apiStatus === "UNAUTHENTICATED" ||
+      combined.includes("API_KEY_INVALID") ||
+      combined.includes("API key not valid") ||
+      combined.includes("PERMISSION_DENIED");
+
+    if (isInvalidKeyOrAuth) {
+      console.warn(
+        "Concierge AI unavailable (auth/key):",
+        status,
+        apiStatus || "AUTH_REQUIRED",
+        apiReason || "CHECK_GEMINI_API_KEY"
+      );
+      res.status(503).type("application/problem+json").json({
+        type: "https://tools.ietf.org/html/rfc9110#section-15.6.4",
+        title: "Concierge unavailable",
+        status: 503,
+        detail:
+          "Live AI generation requires an active GEMINI_API_KEY in Settings > Secrets. Showing matching items and store details below.",
+        ragFallback: ragFallbackPayload,
+      });
+      return;
+    }
+
+    if (status === 429 || apiStatus === "RESOURCE_EXHAUSTED" || combined.includes("RESOURCE_EXHAUSTED")) {
+      console.warn("Concierge AI rate limited:", status, apiStatus || "RESOURCE_EXHAUSTED");
+      res.status(429).type("application/problem+json").json({
+        type: "https://tools.ietf.org/html/rfc9110#section-15.5.29",
+        title: "Concierge busy",
+        status: 429,
+        detail:
+          "Live AI rate limit reached. Showing matching items and store details below while quota resets.",
+        ragFallback: ragFallbackPayload,
+      });
+      return;
+    }
+
+    console.error("Concierge AI unexpected error:", status, apiStatus, apiReason, cleanSummary);
+
+    res.status(502).type("application/problem+json").json({
+      type: "https://tools.ietf.org/html/rfc9110#section-15.6.3",
+      title: "Concierge response failed",
+      status: 502,
+      detail:
+        "Live AI could not respond right now. Showing matching items and store details below.",
+      ragFallback: ragFallbackPayload,
+    });
+  }
+});
+
+// Unknown API routes return structured 404 JSON rather than SPA index.html
+app.use("/api", (_req, res) => {
+  sendProblem(res, 404, "Endpoint not found", "The requested API endpoint does not exist.");
+});
+
+// ---------------------------------------------------------------------------
+// Frontend Serving (Vite middleware in dev, dist/ static files in production)
+// ---------------------------------------------------------------------------
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const PORT = Number.parseInt(process.env.PORT ?? "3000", 10) || 3000;
+const HOST = "0.0.0.0";
+
+async function start(): Promise<void> {
+  const isProd = process.env.NODE_ENV === "production";
+  const distDir = path.resolve(__dirname, "dist");
+
+  if (!isProd) {
+    const { createServer: createViteServer } = await import("vite");
+    const vite = await createViteServer({
+      server: {
+        middlewareMode: true,
+        host: HOST,
+        allowedHosts: true,
+      },
+      appType: "spa",
+    });
+    app.use(vite.middlewares);
+  } else if (fs.existsSync(distDir)) {
+    app.use(express.static(distDir));
+    app.get("/{*splat}", (_req, res) => {
+      res.sendFile(path.resolve(distDir, "index.html"));
+    });
+  }
+
+  app.listen(PORT, HOST, () => {
+    console.log(`ZipGrip storefront + API listening on http://${HOST}:${PORT}`);
+  });
+}
+
+void start();

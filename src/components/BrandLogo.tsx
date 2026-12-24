@@ -23,12 +23,12 @@ export function BrandLogo({ tone = "light", className }: BrandLogoProps) {
       </svg>
       <span
         className={cn(
-          "text-[14px] font-semibold tracking-[-0.01em] whitespace-nowrap sm:text-base",
+          "text-[14px] font-bold tracking-[0.06em] whitespace-nowrap sm:text-[15.5px]",
           tone === "dark" ? "text-surface" : "text-ink"
         )}
       >
         ZIPGRIP
-        <span className={cn("font-medium", tone === "dark" ? "text-gold" : "text-navy")}>
+        <span className={cn("font-semibold tracking-[0.05em]", tone === "dark" ? "text-gold-soft" : "text-navy")}>
           .DELIVERY
         </span>
       </span>

@@ -4,21 +4,25 @@ import { cva, type VariantProps } from "class-variance-authority";
 import { cn } from "@/lib/utils";
 
 const buttonVariants = cva(
-  "inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-lg text-sm font-medium transition-colors duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-navy disabled:pointer-events-none disabled:opacity-50",
+  "inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-full text-sm font-semibold tracking-[0.02em] transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-navy disabled:pointer-events-none disabled:opacity-50",
   {
     variants: {
       variant: {
-        primary: "bg-navy text-surface hover:bg-navy-dark shadow-[inset_0_1px_0_rgba(255,255,255,0.12)]",
-        navy: "bg-navy text-surface hover:bg-navy-dark shadow-[inset_0_1px_0_rgba(255,255,255,0.12)]",
-        secondary: "border border-line-strong bg-cream text-ink hover:bg-surface hover:border-navy/40",
-        light: "bg-surface text-ink border border-line-strong hover:bg-cream",
-        outline: "border border-line-strong bg-surface text-ink hover:bg-cream hover:border-navy/40",
-        ghost: "bg-transparent text-secondary hover:bg-cream hover:text-ink",
+        primary: "btn-navy-luminous text-[#f6f4ee]",
+        navy: "btn-navy-luminous text-[#f6f4ee]",
+        gold: "btn-gold-luminous text-[#0e2350]",
+        secondary: "btn-ivory-luminous text-navy-deep",
+        light:
+          "bg-[linear-gradient(180deg,#ffffff_0%,#fcf6e6_100%)] border border-[#e6cb72]/55 text-[#0e2350] shadow-[inset_0_1px_0_rgba(255,255,255,0.95),0_12px_30px_rgba(8,14,26,0.22)] hover:border-[#cfa42b]/80 hover:bg-[linear-gradient(180deg,#ffffff_0%,#f8edd0_100%)]",
+        outline:
+          "border border-line-strong bg-surface text-ink hover:border-[#c8a33a]/65 hover:bg-cream",
+        ghost:
+          "bg-transparent text-secondary hover:bg-cream hover:text-ink",
       },
       size: {
         sm: "h-9 px-4 text-xs",
-        md: "h-10 px-5 text-sm",
-        lg: "h-12 px-6 text-sm",
+        md: "h-10 px-5 text-xs tracking-[0.04em]",
+        lg: "h-12 px-7 text-xs uppercase tracking-[0.09em]",
         icon: "h-9 w-9 p-0",
       },
     },

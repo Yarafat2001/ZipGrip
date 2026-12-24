@@ -1,15 +1,25 @@
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { Link } from "react-router-dom";
+import { useQueryClient } from "@tanstack/react-query";
 import { z } from "zod";
-import { CheckCircle2 } from "lucide-react";
+import { CheckCircle2, Gift, Truck } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { submitOrder, type OrderConfirmationDto } from "@/lib/api/client";
+import {
+  GIFT_WRAP_OPTIONS,
+  submitOrderWithGift,
+  type GiftWrapPayload,
+  type GiftWrapStyle,
+  type OrderConfirmationWithGiftDto,
+} from "@/lib/api/giftWrap";
 import { ApiProblemError } from "@/lib/api/problemDetails";
 import { formatMoney } from "@/lib/utils";
 import { useTenant } from "@/features/tenant/TenantContext";
 import { useAuth } from "@/features/auth/AuthContext";
+import { useOrderTracking } from "@/features/orders/OrderTrackingContext";
 import { useCart } from "./CartContext";
+import { GiftWrapSection } from "./GiftWrapSection";
+import { PromoCodePanel } from "./PromoCodePanel";
 
 const DISTRICTS = [
   "Dhaka",
@@ -35,16 +45,38 @@ const checkoutSchema = z.object({
     .string()
     .trim()
     .max(256, "Email address is too long.")
-    .refine((v) => v === "" || /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(v), "Enter a valid email address."),
+    .refine(
+      (v) => v === "" || /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(v),
+      "Enter a valid email address."
+    ),
   address: z.string().trim().min(4, "Street address is required.").max(240, "Address is too long."),
   area: z.string().trim().min(2, "Area or Thana is required.").max(120, "Area is too long."),
   district: z.string().min(1, "Select a delivery district."),
 });
 
+const INITIAL_GIFT_DETAILS: GiftWrapPayload = {
+  recipientName: "",
+  senderName: "",
+  message: "",
+  hidePrices: true,
+};
+
 export function CheckoutPage() {
-  const { items, subtotal, clearCart, showToast, cartId, isHydrating } = useCart();
+  const {
+    items,
+    subtotal,
+    clearCart,
+    showToast,
+    cartId,
+    isHydrating,
+    appliedCoupon,
+    promoCode,
+    setPromoDeliveryZone,
+  } = useCart();
   const { tenantId, tenant } = useTenant();
-  const { user } = useAuth();
+  const { user, getAccessToken } = useAuth();
+  const { openTracker, recordRecentOrder } = useOrderTracking();
+  const queryClient = useQueryClient();
 
   const [customerName, setCustomerName] = useState(user?.fullName ?? "");
   const [customerPhone, setCustomerPhone] = useState("");
@@ -53,31 +85,44 @@ export function CheckoutPage() {
   const [area, setArea] = useState("");
   const [district, setDistrict] = useState("");
   const [deliveryNote, setDeliveryNote] = useState("");
-  const [deliveryZone, setDeliveryZone] = useState<"inside_metro" | "outside_metro">("inside_metro");
+  const [deliveryZone, setDeliveryZone] = useState<"inside_metro" | "outside_metro">(
+    "inside_metro"
+  );
   const [paymentMethod] = useState<"cash_on_delivery" | "bkash" | "card">("cash_on_delivery");
+  const [giftWrapStyle, setGiftWrapStyle] = useState<GiftWrapStyle>("none");
+  const [giftDetails, setGiftDetails] = useState<GiftWrapPayload>(INITIAL_GIFT_DETAILS);
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const [submitting, setSubmitting] = useState(false);
-  const [confirmation, setConfirmation] = useState<OrderConfirmationDto | null>(null);
+  const [confirmation, setConfirmation] = useState<OrderConfirmationWithGiftDto | null>(null);
+
+  useEffect(() => {
+    setPromoDeliveryZone(deliveryZone);
+  }, [deliveryZone, setPromoDeliveryZone]);
 
   const deliveryFee =
     deliveryZone === "outside_metro"
       ? tenant.deliveryFees.outsideMetro
       : tenant.deliveryFees.insideMetro;
-  const grandTotal = subtotal + deliveryFee;
+  const selectedGiftWrap =
+    GIFT_WRAP_OPTIONS.find((opt) => opt.id === giftWrapStyle) ?? GIFT_WRAP_OPTIONS[0]!;
+  const giftWrapFee = selectedGiftWrap.fee;
+  const discountAmount = appliedCoupon?.discountAmount ?? 0;
+  const grandTotal = Math.max(0, subtotal + deliveryFee + giftWrapFee - discountAmount);
 
   if (confirmation) {
+    const gift = confirmation.giftWrap;
     return (
       <section className="mx-auto max-w-xl px-4 py-20 text-center" data-testid="order-success">
         <CheckCircle2 className="mx-auto h-11 w-11 text-navy" strokeWidth={1.5} aria-hidden="true" />
-        <p className="tabular mt-4 text-xs font-medium text-gold-text" data-testid="order-number">
+        <p className="kicker-editorial tabular mt-4 text-gold-text" data-testid="order-number">
           Order {confirmation.orderNumber}
         </p>
-        <h1 className="mt-2 font-serif text-4xl font-normal text-ink">Order confirmed</h1>
-        <p className="mt-3 text-sm text-secondary">
+        <h1 className="mt-2 font-sans text-4xl font-semibold text-navy">Order confirmed</h1>
+        <p className="mt-3 text-sm leading-relaxed text-secondary">
           Thank you — our {tenant.name} dispatch team will message you prior to delivery.
         </p>
 
-        <dl className="tabular mx-auto mt-8 max-w-sm space-y-2.5 rounded-xl border border-line bg-cream p-5 text-left text-sm">
+        <dl className="tabular mx-auto mt-8 max-w-sm space-y-2.5 border border-line bg-cream p-6 text-left text-sm">
           <div className="flex justify-between">
             <dt className="text-secondary">Subtotal</dt>
             <dd className="font-medium text-ink" data-testid="confirm-subtotal">
@@ -90,15 +135,75 @@ export function CheckoutPage() {
               {formatMoney(confirmation.deliveryFee, tenant.currencySymbol)}
             </dd>
           </div>
-          <div className="flex justify-between border-t border-line pt-2.5 text-base font-medium text-ink">
+          {gift && (
+            <div className="flex justify-between">
+              <dt className="text-secondary">Gift wrap ({gift.label})</dt>
+              <dd className="font-medium text-ink" data-testid="confirm-gift-fee">
+                {formatMoney(confirmation.giftWrapFee, tenant.currencySymbol)}
+              </dd>
+            </div>
+          )}
+          {confirmation.promoCode && (confirmation.discountAmount ?? 0) > 0 && (
+            <div className="flex justify-between text-emerald-700" data-testid="confirm-discount-row">
+              <dt>Promo ({confirmation.promoCode})</dt>
+              <dd className="font-semibold" data-testid="confirm-discount">
+                −{formatMoney(confirmation.discountAmount ?? 0, tenant.currencySymbol)}
+              </dd>
+            </div>
+          )}
+          <div className="flex justify-between border-t border-line pt-2.5 text-base font-semibold text-navy">
             <dt>Total</dt>
-            <dd data-testid="confirm-total">{formatMoney(confirmation.total, tenant.currencySymbol)}</dd>
+            <dd data-testid="confirm-total">
+              {formatMoney(confirmation.total, tenant.currencySymbol)}
+            </dd>
           </div>
         </dl>
 
-        <Button asChild variant="primary" size="lg" className="mt-8">
-          <Link to="/">Continue browsing</Link>
-        </Button>
+        {gift && (
+          <div
+            className="mx-auto mt-6 max-w-sm border border-line-strong bg-[#fffdf7] p-5 text-center"
+            data-testid="confirm-gift-card"
+          >
+            <div className="border border-gold/55 px-4 py-5">
+              <p className="inline-flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-[0.16em] text-gold-text">
+                <Gift className="h-3.5 w-3.5" strokeWidth={1.6} aria-hidden="true" />
+                {gift.label}
+              </p>
+              {gift.recipientName && (
+                <p className="mt-3 font-sans text-base italic text-navy">
+                  To {gift.recipientName},
+                </p>
+              )}
+              {gift.message && (
+                <p className="mt-2 whitespace-pre-line font-sans text-base italic leading-relaxed text-ink">
+                  &ldquo;{gift.message}&rdquo;
+                </p>
+              )}
+              {gift.senderName && (
+                <p className="mt-2.5 font-sans text-sm text-secondary">— {gift.senderName}</p>
+              )}
+              {gift.hidePrices && (
+                <p className="mt-3 text-[11px] text-muted">Prices omitted from packing slip</p>
+              )}
+            </div>
+          </div>
+        )}
+
+        <div className="mt-8 flex flex-wrap items-center justify-center gap-3">
+          <Button
+            type="button"
+            variant="secondary"
+            size="lg"
+            data-testid="confirm-track-order-btn"
+            onClick={() => openTracker(confirmation.orderNumber)}
+          >
+            <Truck className="h-4 w-4" strokeWidth={1.6} aria-hidden="true" />
+            Track this order
+          </Button>
+          <Button asChild variant="gold" size="lg">
+            <Link to="/">Continue browsing</Link>
+          </Button>
+        </div>
       </section>
     );
   }
@@ -112,7 +217,7 @@ export function CheckoutPage() {
         data-testid="checkout-loading"
       >
         <div className="mx-auto h-10 w-10 animate-pulse rounded-full bg-cream" aria-hidden="true" />
-        <h1 className="mt-4 font-serif text-3xl font-normal text-ink">Loading your bag…</h1>
+        <h1 className="mt-4 font-sans text-3xl font-semibold text-navy">Loading your bag…</h1>
         <p className="mt-2 text-sm text-secondary">Syncing your saved items before checkout.</p>
       </section>
     );
@@ -121,9 +226,9 @@ export function CheckoutPage() {
   if (items.length === 0) {
     return (
       <section className="mx-auto max-w-xl px-4 py-20 text-center">
-        <h1 className="font-serif text-3xl font-normal text-ink">Your bag is empty</h1>
+        <h1 className="font-sans text-3xl font-semibold text-navy">Your bag is empty</h1>
         <p className="mt-2 text-sm text-secondary">Add items to your bag before checking out.</p>
-        <Button asChild variant="primary" className="mt-6">
+        <Button asChild variant="gold" size="lg" className="mt-6">
           <Link to="/shop">Explore the collection</Link>
         </Button>
       </section>
@@ -143,27 +248,63 @@ export function CheckoutPage() {
       district,
     });
 
+    const nextErrors: Record<string, string> = {};
     if (!parsed.success) {
-      const nextErrors: Record<string, string> = {};
       for (const issue of parsed.error.issues) {
         const key = String(issue.path[0] ?? "");
         if (key && !nextErrors[key]) nextErrors[key] = issue.message;
       }
+    }
+
+    if (giftWrapStyle !== "none") {
+      if (giftDetails.recipientName.trim().length > 80) {
+        nextErrors.giftRecipient = "Recipient name must be 80 characters or fewer.";
+      }
+      if (giftDetails.senderName.trim().length > 80) {
+        nextErrors.giftSender = "Sender name must be 80 characters or fewer.";
+      }
+      if (giftDetails.message.trim().length > 280) {
+        nextErrors.giftMessage = "Personalized message must be 280 characters or fewer.";
+      }
+    }
+
+    if (!parsed.success || Object.keys(nextErrors).length > 0) {
       setFieldErrors(nextErrors);
-      showToast("Please complete the highlighted delivery details.");
+      showToast("Please complete the highlighted checkout details.");
       return;
     }
 
     setSubmitting(true);
     try {
-      const order = await submitOrder(tenantId, cartId, {
-        ...parsed.data,
-        customerEmail: parsed.data.customerEmail || null,
-        deliveryNote: deliveryNote.trim().slice(0, 500) || null,
-        deliveryZone,
-        paymentMethod,
-        items: items.map((i) => ({ productId: i.productId, quantity: i.quantity })),
-      });
+      const order = await submitOrderWithGift(
+        tenantId,
+        cartId,
+        {
+          ...parsed.data,
+          customerEmail: parsed.data.customerEmail || null,
+          deliveryNote: deliveryNote.trim().slice(0, 500) || null,
+          deliveryZone,
+          paymentMethod,
+          items: items.map((i) => ({ productId: i.productId, quantity: i.quantity })),
+          giftWrapStyle,
+          giftWrap:
+            giftWrapStyle === "none"
+              ? null
+              : {
+                  recipientName: giftDetails.recipientName.trim(),
+                  senderName: giftDetails.senderName.trim(),
+                  message: giftDetails.message.trim(),
+                  hidePrices: giftDetails.hidePrices,
+                },
+          promoCode: promoCode ?? null,
+        },
+        getAccessToken()
+      );
+      if (user) {
+        void queryClient.invalidateQueries({ queryKey: ["loyalty", tenantId, user.userId] });
+        void queryClient.invalidateQueries({ queryKey: ["my-orders", tenantId, user.userId] });
+      }
+      recordRecentOrder(order.orderNumber);
       clearCart();
       setConfirmation(order);
     } catch (err) {
@@ -179,18 +320,24 @@ export function CheckoutPage() {
   };
 
   return (
-    <section className="mx-auto max-w-[1200px] px-4 py-10 sm:px-6">
-      <p className="text-xs font-medium text-gold-text">Checkout</p>
-      <h1 className="mt-2 font-serif text-4xl font-normal text-ink">Delivery and payment</h1>
-      <p className="mt-1 text-sm text-secondary">Dispatching via {tenant.name}.</p>
+    <section className="mx-auto max-w-[1220px] px-4 py-10 sm:px-6 sm:py-12">
+      <p className="kicker-editorial text-gold-text">Checkout</p>
+      <h1 className="mt-2 font-sans text-[clamp(2rem,4vw,2.75rem)] font-semibold leading-[1.1] text-navy">
+        Delivery, gifting, and payment
+      </h1>
+      <p className="mt-1.5 text-sm text-secondary">Dispatching via {tenant.name}.</p>
 
-      <form onSubmit={handleSubmit} className="mt-8 grid gap-8 lg:grid-cols-[1.2fr_0.8fr]" noValidate>
+      <form
+        onSubmit={handleSubmit}
+        className="mt-8 grid gap-8 lg:grid-cols-[1.22fr_0.78fr]"
+        noValidate
+      >
         <div className="space-y-6">
-          <fieldset className="rounded-xl border border-line bg-surface p-5 sm:p-6">
-            <legend className="font-serif text-xl font-normal text-ink">1. Contact details</legend>
+          <fieldset className="border border-line bg-surface p-5 sm:p-7">
+            <legend className="font-sans text-2xl font-semibold text-navy">1. Contact details</legend>
             <div className="mt-4 space-y-4">
               <div>
-                <label htmlFor="checkout-name" className="mb-1.5 block text-xs font-medium text-ink">
+                <label htmlFor="checkout-name" className="mb-1.5 block text-xs font-semibold text-navy">
                   Full name
                 </label>
                 <Input
@@ -201,6 +348,7 @@ export function CheckoutPage() {
                   maxLength={120}
                   aria-invalid={Boolean(fieldErrors.customerName)}
                   aria-describedby="err-name"
+                  className="rounded-none border-line-strong bg-surface"
                 />
                 <p id="err-name" className="mt-1 min-h-4 text-xs text-danger">
                   {fieldErrors.customerName ?? ""}
@@ -208,7 +356,7 @@ export function CheckoutPage() {
               </div>
               <div className="grid gap-4 sm:grid-cols-2">
                 <div>
-                  <label htmlFor="checkout-phone" className="mb-1.5 block text-xs font-medium text-ink">
+                  <label htmlFor="checkout-phone" className="mb-1.5 block text-xs font-semibold text-navy">
                     Mobile number
                   </label>
                   <Input
@@ -222,14 +370,15 @@ export function CheckoutPage() {
                     maxLength={32}
                     aria-invalid={Boolean(fieldErrors.customerPhone)}
                     aria-describedby="err-phone"
+                    className="rounded-none border-line-strong bg-surface"
                   />
                   <p id="err-phone" className="mt-1 min-h-4 text-xs text-danger">
                     {fieldErrors.customerPhone ?? ""}
                   </p>
                 </div>
                 <div>
-                  <label htmlFor="checkout-email" className="mb-1.5 block text-xs font-medium text-ink">
-                    Email address (optional)
+                  <label htmlFor="checkout-email" className="mb-1.5 block text-xs font-semibold text-navy">
+                    Email address <span className="font-normal text-muted">(optional)</span>
                   </label>
                   <Input
                     id="checkout-email"
@@ -242,6 +391,7 @@ export function CheckoutPage() {
                     maxLength={256}
                     aria-invalid={Boolean(fieldErrors.customerEmail)}
                     aria-describedby="err-email"
+                    className="rounded-none border-line-strong bg-surface"
                   />
                   <p id="err-email" className="mt-1 min-h-4 text-xs text-danger">
                     {fieldErrors.customerEmail ?? ""}
@@ -251,11 +401,11 @@ export function CheckoutPage() {
             </div>
           </fieldset>
 
-          <fieldset className="rounded-xl border border-line bg-surface p-5 sm:p-6">
-            <legend className="font-serif text-xl font-normal text-ink">2. Delivery address</legend>
+          <fieldset className="border border-line bg-surface p-5 sm:p-7">
+            <legend className="font-sans text-2xl font-semibold text-navy">2. Delivery address</legend>
             <div className="mt-4 space-y-4">
               <div>
-                <label htmlFor="checkout-address" className="mb-1.5 block text-xs font-medium text-ink">
+                <label htmlFor="checkout-address" className="mb-1.5 block text-xs font-semibold text-navy">
                   Street address
                 </label>
                 <Input
@@ -267,6 +417,7 @@ export function CheckoutPage() {
                   maxLength={240}
                   aria-invalid={Boolean(fieldErrors.address)}
                   aria-describedby="err-address"
+                  className="rounded-none border-line-strong bg-surface"
                 />
                 <p id="err-address" className="mt-1 min-h-4 text-xs text-danger">
                   {fieldErrors.address ?? ""}
@@ -274,7 +425,7 @@ export function CheckoutPage() {
               </div>
               <div className="grid gap-4 sm:grid-cols-2">
                 <div>
-                  <label htmlFor="checkout-area" className="mb-1.5 block text-xs font-medium text-ink">
+                  <label htmlFor="checkout-area" className="mb-1.5 block text-xs font-semibold text-navy">
                     Area or Thana
                   </label>
                   <Input
@@ -285,13 +436,14 @@ export function CheckoutPage() {
                     maxLength={120}
                     aria-invalid={Boolean(fieldErrors.area)}
                     aria-describedby="err-area"
+                    className="rounded-none border-line-strong bg-surface"
                   />
                   <p id="err-area" className="mt-1 min-h-4 text-xs text-danger">
                     {fieldErrors.area ?? ""}
                   </p>
                 </div>
                 <div>
-                  <label htmlFor="checkout-district" className="mb-1.5 block text-xs font-medium text-ink">
+                  <label htmlFor="checkout-district" className="mb-1.5 block text-xs font-semibold text-navy">
                     District
                   </label>
                   <select
@@ -301,7 +453,7 @@ export function CheckoutPage() {
                     autoComplete="address-level1"
                     aria-invalid={Boolean(fieldErrors.district)}
                     aria-describedby="err-district"
-                    className="flex h-11 w-full rounded-lg border border-line-strong bg-surface px-3 text-sm text-ink focus-visible:outline-2 focus-visible:outline-navy sm:h-10"
+                    className="flex h-11 w-full border border-line-strong bg-surface px-3 text-sm text-ink focus-visible:outline-2 focus-visible:outline-navy sm:h-10"
                   >
                     <option value="">Select district</option>
                     {DISTRICTS.map((d) => (
@@ -316,8 +468,8 @@ export function CheckoutPage() {
                 </div>
               </div>
               <div>
-                <label htmlFor="checkout-note" className="mb-1.5 block text-xs font-medium text-ink">
-                  Delivery instructions (optional)
+                <label htmlFor="checkout-note" className="mb-1.5 block text-xs font-semibold text-navy">
+                  Delivery instructions <span className="font-normal text-muted">(optional)</span>
                 </label>
                 <textarea
                   id="checkout-note"
@@ -326,16 +478,16 @@ export function CheckoutPage() {
                   onChange={(e) => setDeliveryNote(e.target.value)}
                   maxLength={500}
                   placeholder="Gate code or preferred window"
-                  className="w-full rounded-lg border border-line-strong bg-surface p-3 text-sm text-ink focus-visible:outline-2 focus-visible:outline-navy"
+                  className="w-full border border-line-strong bg-surface p-3 text-sm text-ink placeholder:text-muted focus-visible:outline-2 focus-visible:outline-navy"
                 />
               </div>
             </div>
           </fieldset>
 
-          <fieldset className="rounded-xl border border-line bg-surface p-5 sm:p-6">
-            <legend className="font-serif text-xl font-normal text-ink">3. Delivery speed</legend>
-            <div className="mt-3 space-y-2.5">
-              <label className="tabular flex min-h-11 cursor-pointer items-center gap-3 rounded-lg border border-line-strong p-3.5 text-sm has-[:checked]:border-navy has-[:checked]:bg-cream">
+          <fieldset className="border border-line bg-surface p-5 sm:p-7">
+            <legend className="font-sans text-2xl font-semibold text-navy">3. Delivery speed</legend>
+            <div className="mt-4 space-y-2.5">
+              <label className="tabular flex min-h-11 cursor-pointer items-center gap-3 border border-line-strong p-3.5 text-sm transition-colors has-[:checked]:border-navy has-[:checked]:bg-cream">
                 <input
                   type="radio"
                   name="deliveryZone"
@@ -344,10 +496,11 @@ export function CheckoutPage() {
                   className="h-4 w-4 accent-[var(--zg-accent)]"
                 />
                 <span>
-                  Standard — Inside {tenant.regionLabel} ({formatMoney(tenant.deliveryFees.insideMetro, tenant.currencySymbol)})
+                  Standard — Inside {tenant.regionLabel} (
+                  {formatMoney(tenant.deliveryFees.insideMetro, tenant.currencySymbol)})
                 </span>
               </label>
-              <label className="tabular flex min-h-11 cursor-pointer items-center gap-3 rounded-lg border border-line-strong p-3.5 text-sm has-[:checked]:border-navy has-[:checked]:bg-cream">
+              <label className="tabular flex min-h-11 cursor-pointer items-center gap-3 border border-line-strong p-3.5 text-sm transition-colors has-[:checked]:border-navy has-[:checked]:bg-cream">
                 <input
                   type="radio"
                   name="deliveryZone"
@@ -356,16 +509,26 @@ export function CheckoutPage() {
                   className="h-4 w-4 accent-[var(--zg-accent)]"
                 />
                 <span>
-                  Standard — Outside {tenant.regionLabel} ({formatMoney(tenant.deliveryFees.outsideMetro, tenant.currencySymbol)})
+                  Standard — Outside {tenant.regionLabel} (
+                  {formatMoney(tenant.deliveryFees.outsideMetro, tenant.currencySymbol)})
                 </span>
               </label>
             </div>
           </fieldset>
 
-          <fieldset className="rounded-xl border border-line bg-surface p-5 sm:p-6">
-            <legend className="font-serif text-xl font-normal text-ink">4. Payment method</legend>
-            <div className="mt-3 space-y-2.5">
-              <label className="flex min-h-11 cursor-pointer items-center gap-3 rounded-lg border border-navy bg-cream p-3.5 text-sm">
+          <GiftWrapSection
+            style={giftWrapStyle}
+            onStyleChange={setGiftWrapStyle}
+            details={giftDetails}
+            onDetailsChange={setGiftDetails}
+            currencySymbol={tenant.currencySymbol}
+            fieldErrors={fieldErrors}
+          />
+
+          <fieldset className="border border-line bg-surface p-5 sm:p-7">
+            <legend className="font-sans text-2xl font-semibold text-navy">5. Payment method</legend>
+            <div className="mt-4 space-y-2.5">
+              <label className="flex min-h-11 cursor-pointer items-center gap-3 border border-navy bg-cream p-3.5 text-sm">
                 <input
                   type="radio"
                   name="paymentMethod"
@@ -375,7 +538,7 @@ export function CheckoutPage() {
                 />
                 <span>Cash on Delivery</span>
               </label>
-              <label className="flex min-h-11 cursor-not-allowed items-center gap-3 rounded-lg border border-line p-3.5 text-sm text-muted opacity-70">
+              <label className="flex min-h-11 cursor-not-allowed items-center gap-3 border border-line p-3.5 text-sm text-muted opacity-70">
                 <input
                   type="radio"
                   name="paymentMethod"
@@ -387,7 +550,7 @@ export function CheckoutPage() {
                 />
                 <span>bKash (coming soon)</span>
               </label>
-              <label className="flex min-h-11 cursor-not-allowed items-center gap-3 rounded-lg border border-line p-3.5 text-sm text-muted opacity-70">
+              <label className="flex min-h-11 cursor-not-allowed items-center gap-3 border border-line p-3.5 text-sm text-muted opacity-70">
                 <input
                   type="radio"
                   name="paymentMethod"
@@ -406,8 +569,8 @@ export function CheckoutPage() {
           </fieldset>
         </div>
 
-        <aside className="h-max rounded-xl border border-line bg-cream p-5 sm:p-6 lg:sticky lg:top-24">
-          <h2 className="font-serif text-2xl font-normal text-ink">Order summary</h2>
+        <aside className="h-max border border-line bg-cream p-5 sm:p-7 lg:sticky lg:top-24">
+          <h2 className="font-sans text-2xl font-semibold text-navy">Order summary</h2>
           <ul className="mt-4 divide-y divide-line">
             {items.map(({ product, quantity }) => (
               <li key={product.id} className="flex items-center gap-3 py-3 text-xs">
@@ -417,49 +580,82 @@ export function CheckoutPage() {
                   width={56}
                   height={56}
                   decoding="async"
-                  className="h-14 w-14 shrink-0 rounded-lg border border-line object-cover"
+                  className="h-14 w-14 shrink-0 border border-line object-cover"
                 />
                 <div className="min-w-0 flex-1">
-                  <p className="font-medium text-ink">{product.name}</p>
+                  <p className="font-semibold text-navy">{product.name}</p>
                   <p className="tabular text-muted">
                     {quantity} × {formatMoney(product.price, tenant.currencySymbol)}
                   </p>
                 </div>
-                <strong className="tabular font-medium text-ink">
+                <strong className="tabular font-semibold text-navy">
                   {formatMoney(product.price * quantity, tenant.currencySymbol)}
                 </strong>
               </li>
             ))}
           </ul>
 
+          <PromoCodePanel
+            deliveryZone={deliveryZone}
+            className="mt-4 border-t border-line pt-4"
+          />
+
           <div className="tabular mt-4 space-y-2.5 border-t border-line pt-4 text-sm">
             <div className="flex justify-between">
               <span className="text-secondary">Subtotal</span>
-              <strong className="font-medium" data-testid="summary-subtotal">
+              <strong className="font-medium text-ink" data-testid="summary-subtotal">
                 {formatMoney(subtotal, tenant.currencySymbol)}
               </strong>
             </div>
             <div className="flex justify-between">
               <span className="text-secondary">Delivery</span>
-              <strong className="font-medium" data-testid="summary-delivery">
-                {formatMoney(deliveryFee, tenant.currencySymbol)}
+              <strong className="font-medium text-ink" data-testid="summary-delivery">
+                {appliedCoupon?.deliveryWaived ? (
+                  <span className="font-semibold text-emerald-700">Free</span>
+                ) : (
+                  formatMoney(deliveryFee, tenant.currencySymbol)
+                )}
               </strong>
             </div>
-            <div className="flex justify-between border-t border-line pt-3 text-base font-medium text-ink">
+            {giftWrapStyle !== "none" && (
+              <div className="flex justify-between gap-2" data-testid="summary-gift-row">
+                <span className="inline-flex items-center gap-1.5 text-secondary">
+                  <Gift className="h-3.5 w-3.5 text-gold-text" strokeWidth={1.6} aria-hidden="true" />
+                  {selectedGiftWrap.label}
+                </span>
+                <strong className="font-medium text-ink" data-testid="summary-gift-fee">
+                  {formatMoney(giftWrapFee, tenant.currencySymbol)}
+                </strong>
+              </div>
+            )}
+            {appliedCoupon && discountAmount > 0 && !appliedCoupon.deliveryWaived && (
+              <div
+                className="flex justify-between gap-2 text-emerald-700"
+                data-testid="summary-discount-row"
+              >
+                <span className="font-medium">Discount ({appliedCoupon.code})</span>
+                <strong className="font-semibold" data-testid="summary-discount">
+                  −{formatMoney(discountAmount, tenant.currencySymbol)}
+                </strong>
+              </div>
+            )}
+            <div className="flex justify-between border-t border-line pt-3 text-base font-semibold text-navy">
               <span>Total</span>
-              <span data-testid="summary-total">{formatMoney(grandTotal, tenant.currencySymbol)}</span>
+              <span data-testid="summary-total">
+                {formatMoney(grandTotal, tenant.currencySymbol)}
+              </span>
             </div>
           </div>
 
           <Button
             type="submit"
-            variant="primary"
+            variant="gold"
             size="lg"
-            className="mt-5 w-full"
+            className="mt-6 w-full"
             disabled={submitting}
             data-testid="place-order-btn"
           >
-            {submitting ? "Placing order" : "Place order"}
+            {submitting ? "Placing order…" : "Place order"}
           </Button>
         </aside>
       </form>

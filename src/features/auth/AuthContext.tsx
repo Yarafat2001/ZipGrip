@@ -9,10 +9,28 @@ import {
   type ReactNode,
 } from "react";
 import { logoutUser, refreshSession, type AuthSessionDto } from "@/lib/api/client";
+import type { Permission, UserRole } from "@/lib/api/admin";
 import { ApiProblemError } from "@/lib/api/problemDetails";
 import { useTenant } from "@/features/tenant/TenantContext";
 
 const AUTH_PROFILE_KEY = "zipgrip_auth_session";
+
+type SessionWithRole = AuthSessionDto & {
+  role?: UserRole;
+  permissions?: Permission[];
+};
+
+const VALID_ROLES = new Set<UserRole>(["customer", "support", "manager", "admin"]);
+
+function normalizeRole(value: unknown): UserRole {
+  return typeof value === "string" && VALID_ROLES.has(value as UserRole)
+    ? (value as UserRole)
+    : "customer";
+}
+
+function normalizePermissions(value: unknown): Permission[] {
+  return Array.isArray(value) ? (value.filter((v): v is Permission => typeof v === "string")) : [];
+}
 
 /** Only non-sensitive profile fields are persisted; the JWT never touches localStorage. */
 export interface AuthProfile {
@@ -20,13 +38,19 @@ export interface AuthProfile {
   fullName: string;
   email: string;
   tenantId: string;
+  role: UserRole;
+  permissions: Permission[];
 }
 
 interface AuthContextValue {
   user: AuthProfile | null;
   authModalOpen: boolean;
   setAuthModalOpen: (open: boolean) => void;
-  setSession: (session: AuthSessionDto | null) => void;
+  profileModalOpen: boolean;
+  setProfileModalOpen: (open: boolean) => void;
+  getAccessToken: () => string | null;
+  hasPermission: (permission: Permission) => boolean;
+  setSession: (session: SessionWithRole | null) => void;
   signOut: () => void;
 }
 
@@ -47,6 +71,8 @@ function readProfile(): AuthProfile | null {
         fullName: parsed.fullName,
         email: parsed.email,
         tenantId: typeof parsed.tenantId === "string" ? parsed.tenantId : "zipgrip-dhaka",
+        role: normalizeRole(parsed.role),
+        permissions: normalizePermissions(parsed.permissions),
       };
     }
     localStorage.removeItem(AUTH_PROFILE_KEY);
@@ -69,11 +95,19 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const { tenantId } = useTenant();
   const [user, setUser] = useState<AuthProfile | null>(readProfile);
   const [authModalOpen, setAuthModalOpen] = useState(false);
+  const [profileModalOpen, setProfileModalOpen] = useState(false);
   const accessTokenRef = useRef<string | null>(null);
   const versionRef = useRef(0);
   const hasStoredSessionRef = useRef(user !== null);
 
-  const applySession = useCallback((session: AuthSessionDto) => {
+  const getAccessToken = useCallback(() => accessTokenRef.current, []);
+
+  const hasPermission = useCallback(
+    (permission: Permission) => Boolean(user?.permissions.includes(permission)),
+    [user]
+  );
+
+  const applySession = useCallback((session: SessionWithRole) => {
     hasStoredSessionRef.current = true;
     accessTokenRef.current = session.accessToken;
     const profile: AuthProfile = {
@@ -81,6 +115,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       fullName: session.fullName,
       email: session.email,
       tenantId: session.tenantId,
+      role: normalizeRole(session.role),
+      permissions: normalizePermissions(session.permissions),
     };
     setUser(profile);
     persistProfile(profile);
@@ -90,11 +126,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     hasStoredSessionRef.current = false;
     accessTokenRef.current = null;
     setUser(null);
+    setProfileModalOpen(false);
     persistProfile(null);
   }, []);
 
   const setSession = useCallback(
-    (session: AuthSessionDto | null) => {
+    (session: SessionWithRole | null) => {
       versionRef.current += 1;
       if (session) applySession(session);
       else clearLocalSession();
@@ -102,17 +139,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     [applySession, clearLocalSession]
   );
 
-  // On mount and tenant switch, trade the HttpOnly refresh cookie for a fresh short-lived JWT.
-  // A 401 means the cookie is missing/expired; network failures keep the local profile as-is.
   useEffect(() => {
-    // Anonymous visitors have no profile and no refresh cookie: skip the guaranteed 401.
     if (!hasStoredSessionRef.current) return;
     const version = versionRef.current;
     let cancelled = false;
 
     void (async () => {
       try {
-        const session = await refreshSession(tenantId);
+        const session = (await refreshSession(tenantId)) as SessionWithRole;
         if (cancelled || versionRef.current !== version) return;
         applySession({ ...session, tenantId });
       } catch (err) {
@@ -137,8 +171,18 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [tenantId, clearLocalSession]);
 
   const value = useMemo<AuthContextValue>(
-    () => ({ user, authModalOpen, setAuthModalOpen, setSession, signOut }),
-    [user, authModalOpen, setSession, signOut]
+    () => ({
+      user,
+      authModalOpen,
+      setAuthModalOpen,
+      profileModalOpen,
+      setProfileModalOpen,
+      getAccessToken,
+      hasPermission,
+      setSession,
+      signOut,
+    }),
+    [user, authModalOpen, profileModalOpen, getAccessToken, hasPermission, setSession, signOut]
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
