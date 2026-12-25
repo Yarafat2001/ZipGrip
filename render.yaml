@@ -48,6 +48,12 @@ services:
         generateValue: true
       - key: ADMIN_BOOTSTRAP_TOKEN
         generateValue: true
+      # Role-based QA/demo test accounts (Customer, Support, Manager, Admin) attached for Render testing.
+      # Set ENABLE_TEST_ACCOUNTS=false in Render Dashboard -> Environment before launching to live customers.
+      - key: ENABLE_TEST_ACCOUNTS
+        value: "true"
+      - key: TEST_USERS_PASSWORD
+        value: "ZipGripDemo2026!"
       # -----------------------------------------------------------------------
       # Optional integrations (add directly in Render Dashboard -> Environment):
       #   APP_URL=https://<your-service>.onrender.com

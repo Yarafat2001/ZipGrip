@@ -26,6 +26,20 @@ export interface OAuthProblemDetails extends ProblemDetails {
   callbackUrl?: string;
 }
 
+export interface TestAccountCredential {
+  role: "customer" | "support" | "manager" | "admin";
+  roleLabel: string;
+  fullName: string;
+  email: string;
+  password: string;
+  summary: string;
+}
+
+export interface TestAccountsResponse {
+  enabled: boolean;
+  accounts: TestAccountCredential[];
+}
+
 const API_BASE_URL = ((import.meta.env.VITE_API_BASE_URL as string | undefined)?.trim() ?? "").replace(
   /\/+$/,
   ""
@@ -45,6 +59,21 @@ async function readProblem(response: Response, fallbackTitle: string): Promise<O
     status: response.status,
     detail: response.statusText || fallbackTitle,
   };
+}
+
+export async function fetchTestAccounts(tenantId: string): Promise<TestAccountsResponse> {
+  const res = await fetch(`${API_BASE_URL}/api/v1/auth/test-accounts`, {
+    method: "GET",
+    credentials: "include",
+    headers: {
+      "X-Tenant-Id": tenantId,
+      Accept: "application/json",
+    },
+  });
+  if (!res.ok) {
+    return { enabled: false, accounts: [] };
+  }
+  return (await res.json()) as TestAccountsResponse;
 }
 
 export async function fetchOAuthProviders(tenantId: string): Promise<OAuthProvidersResponse> {

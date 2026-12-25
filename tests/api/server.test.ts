@@ -31,6 +31,8 @@ const ENV_KEYS_TO_CLEAR = [
   "DATABASE_SSL",
   "JWT_SIGNING_KEY",
   "DEMO_USER_PASSWORD",
+  "ENABLE_TEST_ACCOUNTS",
+  "TEST_USERS_PASSWORD",
   "ADMIN_EMAIL",
   "ADMIN_PASSWORD",
   "ADMIN_BOOTSTRAP_TOKEN",
@@ -1982,5 +1984,76 @@ describe("ZipGrip server — auth rate limiting and proxy trust", () => {
     });
     assert.equal(r.status, 200);
     assert.equal(r.data.callbackUrl, "https://shop.zipgrip.example/auth/callback");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Opt-in Render/QA role test accounts (ENABLE_TEST_ACCOUNTS=true)
+// ---------------------------------------------------------------------------
+
+describe("ZipGrip server — opt-in role test accounts (ENABLE_TEST_ACCOUNTS)", () => {
+  let enabledServer: RunningServer;
+  let disabledServer: RunningServer;
+
+  before(async () => {
+    enabledServer = await startServer({
+      mode: "prod",
+      env: {
+        JWT_SIGNING_KEY: JWT_KEY,
+        ENABLE_TEST_ACCOUNTS: "true",
+        TEST_USERS_PASSWORD: "ZipGripDemo2026!",
+      },
+    });
+    disabledServer = await startServer({
+      mode: "prod",
+      env: {
+        JWT_SIGNING_KEY: JWT_KEY,
+      },
+    });
+  });
+
+  after(async () => {
+    await Promise.all([enabledServer.stop(), disabledServer.stop()]);
+  });
+
+  it("exposes and authenticates all four user roles when ENABLE_TEST_ACCOUNTS=true and hides them otherwise", async () => {
+    const offRes = await call(disabledServer.baseUrl, "/api/v1/auth/test-accounts");
+    assert.equal(offRes.status, 200);
+    assert.equal(offRes.data.enabled, false);
+    assert.deepEqual(offRes.data.accounts, []);
+
+    const onRes = await call(enabledServer.baseUrl, "/api/v1/auth/test-accounts");
+    assert.equal(onRes.status, 200);
+    assert.equal(onRes.data.enabled, true);
+    assert.equal(onRes.data.accounts.length, 4);
+    assert.deepEqual(
+      onRes.data.accounts.map((a: { role: string }) => a.role),
+      ["customer", "support", "manager", "admin"]
+    );
+
+    for (const acc of onRes.data.accounts as Array<{
+      role: string;
+      email: string;
+      password: string;
+    }>) {
+      const login = await call(enabledServer.baseUrl, "/api/v1/auth/login", {
+        method: "POST",
+        body: { email: acc.email, password: acc.password },
+      });
+      assert.equal(login.status, 200, `${acc.role} test login should succeed`);
+      assert.equal(login.data.role, acc.role);
+      assert.equal(login.data.email, acc.email);
+      if (acc.role === "admin") {
+        assert.ok(login.data.permissions.includes("users:update_role"));
+      } else if (acc.role === "manager") {
+        assert.ok(login.data.permissions.includes("catalog:write"));
+        assert.ok(!login.data.permissions.includes("users:update_role"));
+      } else if (acc.role === "support") {
+        assert.ok(login.data.permissions.includes("orders:update_status"));
+        assert.ok(!login.data.permissions.includes("catalog:write"));
+      } else {
+        assert.deepEqual(login.data.permissions, []);
+      }
+    }
   });
 });

@@ -2699,13 +2699,63 @@ const CART_ID_PATTERN = /^[A-Za-z0-9_-]{16,64}$/;
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 
 // Seed the demo customer account. Locally (non-production) the documented demo credentials always
-// work; in production the account is only seeded when DEMO_USER_PASSWORD is explicitly provided.
+// work; in production the account is only seeded when DEMO_USER_PASSWORD or ENABLE_TEST_ACCOUNTS=true
+// is explicitly provided.
+const ENABLE_TEST_ACCOUNTS = process.env.ENABLE_TEST_ACCOUNTS === "true";
+
 const demoSeedPassword =
   process.env.DEMO_USER_PASSWORD?.trim() && (process.env.DEMO_USER_PASSWORD?.trim().length ?? 0) >= 8
     ? process.env.DEMO_USER_PASSWORD.trim()
     : IS_PRODUCTION
       ? ""
       : "StrongPass123!";
+
+const testAccountsPassword =
+  process.env.TEST_USERS_PASSWORD?.trim() && (process.env.TEST_USERS_PASSWORD?.trim().length ?? 0) >= 8
+    ? process.env.TEST_USERS_PASSWORD.trim()
+    : demoSeedPassword || "ZipGripDemo2026!";
+
+const TEST_ACCOUNT_PROFILES: ReadonlyArray<{
+  id: string;
+  fullName: string;
+  email: string;
+  role: UserRole;
+  roleLabel: string;
+  summary: string;
+}> = [
+  {
+    id: "usr_amina",
+    fullName: "Amina Rahman",
+    email: "amina@zipgrip.com",
+    role: "customer",
+    roleLabel: "Customer",
+    summary: "VIP Atelier Gold · Bag, orders & wishlist",
+  },
+  {
+    id: "usr_support_demo",
+    fullName: "Nadia Karim",
+    email: "support@zipgrip.com",
+    role: "support",
+    roleLabel: "Support",
+    summary: "Order fulfillment & Circle subscribers",
+  },
+  {
+    id: "usr_manager_demo",
+    fullName: "Tariq Hasan",
+    email: "manager@zipgrip.com",
+    role: "manager",
+    roleLabel: "Manager",
+    summary: "Catalog pricing, Dhaka zones & analytics",
+  },
+  {
+    id: "usr_admin_demo",
+    fullName: "Farhan Ahmed",
+    email: "admin@zipgrip.com",
+    role: "admin",
+    roleLabel: "Admin",
+    summary: "Full Role & Operations Console access",
+  },
+];
 
 // Optionally seed an administrator account from server-side environment variables.
 const envAdminEmail = process.env.ADMIN_EMAIL?.trim().toLowerCase() ?? "";
@@ -2715,7 +2765,26 @@ const isAdminBootstrapAllowed = (): boolean =>
   !IS_PRODUCTION || process.env.ALLOW_ADMIN_BOOTSTRAP === "true" || adminBootstrapToken.length >= 16;
 
 function seedDefaultAccounts(): void {
-  if (demoSeedPassword && !usersById.has("usr_amina") && !usersByEmail.has("amina@zipgrip.com")) {
+  if (ENABLE_TEST_ACCOUNTS) {
+    for (const profile of TEST_ACCOUNT_PROFILES) {
+      const existing = usersByEmail.get(profile.email) ?? usersById.get(profile.id);
+      if (existing) {
+        existing.role = profile.role;
+        existing.passwordHash = hashPassword(testAccountsPassword);
+      } else {
+        const user: UserRecord = {
+          id: profile.id,
+          fullName: profile.fullName,
+          email: profile.email,
+          role: profile.role,
+          passwordHash: hashPassword(testAccountsPassword),
+          createdAtUtc: new Date().toISOString(),
+        };
+        usersById.set(user.id, user);
+        usersByEmail.set(user.email, user);
+      }
+    }
+  } else if (demoSeedPassword && !usersById.has("usr_amina") && !usersByEmail.has("amina@zipgrip.com")) {
     const demoUser: UserRecord = {
       id: "usr_amina",
       fullName: "Amina Rahman",
@@ -2780,7 +2849,7 @@ async function initializeDatabaseAndSeeds(): Promise<void> {
   seedProductReviews();
   rebuildSecondaryIndexes();
 
-  if (pgStore && (!hydratedFromPg || Boolean(envAdminEmail))) {
+  if (pgStore && (!hydratedFromPg || Boolean(envAdminEmail) || ENABLE_TEST_ACCOUNTS)) {
     await flushPostgresNow();
   }
 }
@@ -4460,6 +4529,25 @@ app.post("/api/v1/auth/forgot-password", sensitiveAuthLimiter, (req: TenantScope
     ok: true,
     message:
       "If an account exists for that email address, password reset instructions are on the way.",
+  });
+});
+
+app.get("/api/v1/auth/test-accounts", authLimiter, (_req: TenantScopedRequest, res: Response) => {
+  res.setHeader("Cache-Control", "no-store");
+  if (!ENABLE_TEST_ACCOUNTS) {
+    res.json({ enabled: false, accounts: [] });
+    return;
+  }
+  res.json({
+    enabled: true,
+    accounts: TEST_ACCOUNT_PROFILES.map((profile) => ({
+      role: profile.role,
+      roleLabel: profile.roleLabel,
+      fullName: profile.fullName,
+      email: profile.email,
+      password: testAccountsPassword,
+      summary: profile.summary,
+    })),
   });
 });
 

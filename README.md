@@ -288,6 +288,17 @@ This repository includes a production-ready Render Blueprint at [`render.yaml`](
    - **`zipgrip-storefront`**: Unified Node 22 web service (`npm ci --include=dev && npm run build`, `npm start`), bound to `0.0.0.0`, behind `TRUST_PROXY=1`, wired to `zipgrip-db` via internal `DATABASE_URL` + TLS, health-checked at `/health/ready`, with auto-generated `JWT_SIGNING_KEY` and `ADMIN_BOOTSTRAP_TOKEN`.
 3. Optionally configure `ADMIN_EMAIL`, `ADMIN_PASSWORD`, `GEMINI_API_KEY`, `APP_URL`, or OAuth keys in **Render Dashboard → Environment**.
 
+### Render Test Login Credentials (`ENABLE_TEST_ACCOUNTS=true`)
+
+`render.yaml` enables all four role types out of the box for testing on your Render URL (and attaches a one-click role switcher on `/login`). Set `ENABLE_TEST_ACCOUNTS=false` in Render Dashboard → Environment before launching to real customers.
+
+| Role | Name | Email | Password | Access |
+| --- | --- | --- | --- | --- |
+| **Customer** | Amina Rahman | `amina@zipgrip.com` | `ZipGripDemo2026!` | VIP Atelier Gold storefront, bag, wishlist & orders |
+| **Support** | Nadia Karim | `support@zipgrip.com` | `ZipGripDemo2026!` | Order fulfillment updates & Circle subscribers (`/admin`) |
+| **Manager** | Tariq Hasan | `manager@zipgrip.com` | `ZipGripDemo2026!` | Support access + catalog pricing, Dhaka zones & analytics |
+| **Admin** | Farhan Ahmed | `admin@zipgrip.com` | `ZipGripDemo2026!` | Full Role & Operations Console including user roles & DB stats |
+
 ## Legacy .NET backend
 
 The original API lives in `backend/ZipGrip.Api` with tests in `backend/ZipGrip.Api.Tests`:

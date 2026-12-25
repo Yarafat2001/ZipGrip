@@ -8,6 +8,7 @@ import {
   Copy,
   Eye,
   EyeOff,
+  KeyRound,
   Lock,
   MapPin,
   Settings2,
@@ -18,10 +19,12 @@ import { forgotPassword, loginUser, refreshSession, registerUser } from "@/lib/a
 import {
   fetchOAuthProviders,
   fetchOAuthStartUrl,
+  fetchTestAccounts,
   isTrustedOAuthMessageOrigin,
   type OAuthProblemDetails,
   type OAuthProviderId,
   type OAuthProviderInfo,
+  type TestAccountCredential,
 } from "@/lib/api/oauth";
 import { ApiProblemError } from "@/lib/api/problemDetails";
 import { useTenant } from "@/features/tenant/TenantContext";
@@ -127,6 +130,8 @@ export function AuthPage({ mode }: { mode: AuthRouteMode }) {
   const [resetSuccessMessage, setResetSuccessMessage] = useState<string | null>(null);
 
   const [providers, setProviders] = useState<OAuthProviderInfo[]>(DEFAULT_PROVIDERS);
+  const [testAccounts, setTestAccounts] = useState<TestAccountCredential[]>([]);
+  const [selectedTestRole, setSelectedTestRole] = useState<TestAccountCredential["role"] | null>(null);
   const [callbackUrl, setCallbackUrl] = useState("");
   const [oauthPendingProvider, setOauthPendingProvider] = useState<OAuthProviderId | null>(null);
   const [setupGuide, setSetupGuide] = useState<{
@@ -179,6 +184,7 @@ export function AuthPage({ mode }: { mode: AuthRouteMode }) {
     setResetSuccessMessage(null);
     setSetupGuide(null);
     setCopiedCallback(false);
+    setSelectedTestRole(null);
 
     if (mode === "forgot-password") return;
     let active = true;
@@ -189,6 +195,17 @@ export function AuthPage({ mode }: { mode: AuthRouteMode }) {
         setCallbackUrl(res.callbackUrl);
       })
       .catch(() => undefined);
+
+    if (mode === "login") {
+      void fetchTestAccounts(tenantId)
+        .then((res) => {
+          if (!active) return;
+          setTestAccounts(res.enabled ? res.accounts : []);
+        })
+        .catch(() => undefined);
+    } else {
+      setTestAccounts([]);
+    }
 
     return () => {
       active = false;
@@ -344,6 +361,20 @@ export function AuthPage({ mode }: { mode: AuthRouteMode }) {
       }
     }
   };
+
+  const handleFillTestAccount = (account: TestAccountCredential) => {
+    setEmail(account.email);
+    setPassword(account.password);
+    setSelectedTestRole(account.role);
+    setFieldErrors({});
+    setFormError("");
+    setSetupGuide(null);
+  };
+
+  const selectedTestAccount = useMemo(
+    () => testAccounts.find((a) => a.role === selectedTestRole) ?? null,
+    [testAccounts, selectedTestRole]
+  );
 
   const handleCopyCallback = async () => {
     if (!setupGuide) return;
@@ -994,6 +1025,64 @@ export function AuthPage({ mode }: { mode: AuthRouteMode }) {
                           </button>
                         </div>
                       </div>
+                    )}
+                  </div>
+                )}
+
+                {mode === "login" && testAccounts.length > 0 && (
+                  <div
+                    data-testid="auth-test-accounts-panel"
+                    className="mt-3 rounded-xl border border-line bg-cream/65 px-3 py-2.5 dark:bg-[#110e0b]/85"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-1.5 font-sans text-xs font-semibold text-ink">
+                        <KeyRound className="h-3.5 w-3.5 text-navy" strokeWidth={1.85} aria-hidden="true" />
+                        Test login credentials
+                      </span>
+                      <span className="font-sans text-[11px] text-secondary">
+                        Click a role to auto-fill
+                      </span>
+                    </div>
+                    <div className="mt-2 grid grid-cols-2 gap-1.5 sm:grid-cols-4">
+                      {testAccounts.map((acc) => {
+                        const active = selectedTestRole === acc.role;
+                        return (
+                          <button
+                            key={acc.role}
+                            type="button"
+                            data-testid={`test-account-fill-${acc.role}`}
+                            onClick={() => handleFillTestAccount(acc)}
+                            className={cn(
+                              "inline-flex h-8 cursor-pointer items-center justify-center rounded-lg border px-2 font-sans text-xs font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-navy",
+                              active
+                                ? "border-[#d4ab00] bg-[#f0c400] text-[#0c162b]"
+                                : "border-line-strong/85 bg-surface text-ink hover:border-[#d4ab00] hover:bg-cream"
+                            )}
+                          >
+                            {acc.roleLabel}
+                          </button>
+                        );
+                      })}
+                    </div>
+                    {selectedTestAccount ? (
+                      <p
+                        data-testid="test-account-selected-info"
+                        className="mt-2 truncate font-sans text-xs text-secondary"
+                      >
+                        <strong className="font-semibold text-ink">{selectedTestAccount.email}</strong>
+                        {" · "}
+                        <code className="font-mono text-[11.5px] text-ink">{selectedTestAccount.password}</code>
+                        {" · "}
+                        {selectedTestAccount.summary}
+                      </p>
+                    ) : (
+                      <p className="mt-2 truncate font-sans text-xs text-secondary">
+                        Shared QA password:{" "}
+                        <code className="font-mono text-[11.5px] text-ink">
+                          {testAccounts[0]?.password}
+                        </code>{" "}
+                        · Select any user type above to sign in.
+                      </p>
                     )}
                   </div>
                 )}
