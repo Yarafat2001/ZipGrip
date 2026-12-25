@@ -170,7 +170,7 @@ export function ProfileModal() {
           <div className="flex flex-wrap gap-2">
             <Button
               asChild
-              variant="gold"
+              variant="primary"
               size="sm"
               data-testid="profile-open-dashboard-btn"
               onClick={() => setProfileModalOpen(false)}

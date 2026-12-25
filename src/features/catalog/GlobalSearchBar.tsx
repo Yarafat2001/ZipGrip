@@ -8,6 +8,7 @@ import { ARTISAN_MATERIALS, GOLD_FINISHES, getProductCraftMeta } from "@/lib/cat
 import { useTenant } from "@/features/tenant/TenantContext";
 import { useCart } from "@/features/checkout/CartContext";
 import { cn, formatMoney } from "@/lib/utils";
+import { resolveProductImageUrl } from "@/lib/mediaAssets";
 
 const TRENDING_QUERIES = [
   "Gift Box",
@@ -344,7 +345,7 @@ export function GlobalSearchBar({ className }: GlobalSearchBarProps) {
                       if (isMobile) mobileInputRef.current?.focus();
                       else desktopInputRef.current?.focus();
                     }}
-                    className="inline-flex items-center gap-1 rounded-full border border-[#d6bf7c]/75 bg-surface px-3 py-1.5 font-sans text-[12px] font-medium text-navy-deep transition-colors hover:border-[#b58b12] hover:bg-cream-gold/60 focus-visible:outline-2 focus-visible:outline-navy"
+                    className="btn-ivory-luminous inline-flex items-center gap-1 rounded-full px-3 py-1.5 font-sans text-[12px] font-semibold text-navy-deep transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] hover:-translate-y-[0.5px] active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-navy"
                   >
                     {term}
                   </button>
@@ -356,11 +357,9 @@ export function GlobalSearchBar({ className }: GlobalSearchBarProps) {
 
         {/* Matching Categories */}
         {matchedCategories.length > 0 && (
-          <div className="p-3">
-            <p className="mb-1.5 px-2 font-sans text-[11px] font-semibold tracking-[0.04em] text-muted">
-              Worlds
-            </p>
-            <div className="flex flex-wrap gap-1.5 px-1">
+          <div className="px-4 py-3">
+            <p className="kicker-editorial mb-2 text-muted">Worlds</p>
+            <div className="flex flex-wrap gap-1.5">
               {matchedCategories.map((cat) => (
                 <Link
                   key={cat.id}
@@ -369,7 +368,7 @@ export function GlobalSearchBar({ className }: GlobalSearchBarProps) {
                     setOpen(false);
                     setMobileOpen(false);
                   }}
-                  className="inline-flex items-center gap-1.5 rounded-full border border-line-strong bg-cream px-3 py-1.5 font-sans text-[12px] font-semibold text-navy transition-colors hover:border-gold hover:bg-cream-gold"
+                  className="btn-ivory-luminous inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 font-sans text-[12px] font-semibold text-navy-deep transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] hover:-translate-y-[0.5px] active:scale-[0.98]"
                 >
                   {cat.name}
                   <ArrowRight className="h-3 w-3" strokeWidth={1.8} aria-hidden="true" />
@@ -380,13 +379,13 @@ export function GlobalSearchBar({ className }: GlobalSearchBarProps) {
         )}
 
         {/* Trending or Matching Products */}
-        <div className="p-2.5" data-testid={trimmed ? "search-matched-products" : "search-trending-products"}>
-          <div className="mb-1.5 flex items-center justify-between px-2 pt-0.5">
-            <p className="inline-flex items-center gap-1.5 font-sans text-[11px] font-semibold tracking-[0.04em] text-secondary">
+        <div className="px-3 py-3" data-testid={trimmed ? "search-matched-products" : "search-trending-products"}>
+          <div className="mb-2 flex items-center justify-between px-1.5">
+            <p className="kicker-editorial inline-flex items-center gap-1.5 text-muted">
               {!trimmed && (
                 <TrendingUp className="h-3.5 w-3.5 text-gold-text" strokeWidth={1.9} aria-hidden="true" />
               )}
-              {trimmed ? `Matching products (${matchedProducts.length})` : "Trending products"}
+              {trimmed ? `Products (${matchedProducts.length})` : "Trending products"}
             </p>
             {!trimmed && (
               <Link
@@ -403,7 +402,7 @@ export function GlobalSearchBar({ className }: GlobalSearchBarProps) {
           </div>
           {previewProducts.length === 0 ? (
             <div className="px-3 py-6 text-center">
-              <p className="font-sans text-[15px] font-semibold text-navy-deep">
+              <p className="font-serif text-[17px] font-medium text-navy-deep">
                 No pieces match &ldquo;{trimmed}&rdquo;
               </p>
               <p className="mt-1 font-sans text-[12.5px] text-muted">
@@ -422,8 +421,8 @@ export function GlobalSearchBar({ className }: GlobalSearchBarProps) {
                     role="option"
                     aria-selected={isHighlighted}
                     className={cn(
-                      "flex items-center gap-3 rounded-xl p-2 transition-colors",
-                      isHighlighted ? "bg-cream-gold/75" : "hover:bg-cream"
+                      "flex items-center gap-3 rounded-xl px-2 py-2 transition-colors",
+                      isHighlighted ? "bg-cream-gold/75" : "hover:bg-cream/65"
                     )}
                   >
                     <Link
@@ -436,16 +435,17 @@ export function GlobalSearchBar({ className }: GlobalSearchBarProps) {
                       className="flex min-w-0 flex-1 items-center gap-3"
                     >
                       <img
-                        src={prod.imageUrl}
+                        src={resolveProductImageUrl(prod)}
                         alt={prod.name}
                         width={48}
                         height={48}
                         loading="lazy"
                         decoding="async"
+                        referrerPolicy="no-referrer"
                         className="h-12 w-12 shrink-0 rounded-lg border border-line bg-cream object-cover"
                       />
                       <div className="min-w-0 flex-1">
-                        <p className="truncate font-sans text-[13.5px] font-semibold leading-tight tracking-[-0.012em] text-navy-deep">
+                        <p className="truncate font-serif text-[15px] font-medium leading-tight text-navy-deep">
                           {prod.name}
                         </p>
                         <p className="mt-0.5 truncate font-sans text-[11.5px] font-medium text-muted">
@@ -458,7 +458,7 @@ export function GlobalSearchBar({ className }: GlobalSearchBarProps) {
                           </span>
                         </p>
                       </div>
-                      <span className="tabular shrink-0 font-sans text-[13px] font-bold tracking-[-0.01em] text-navy-deep">
+                      <span className="tabular shrink-0 font-sans text-[13.5px] font-bold tracking-[-0.01em] text-ink">
                         {formatMoney(prod.price, tenant.currencySymbol)}
                       </span>
                     </Link>
@@ -468,21 +468,21 @@ export function GlobalSearchBar({ className }: GlobalSearchBarProps) {
                       onClick={() => handleQuickAdd(prod.id)}
                       aria-label={available ? `Add ${prod.name} to bag` : `${prod.name} is sold out`}
                       className={cn(
-                        "inline-flex h-8 shrink-0 items-center gap-1 rounded-full px-3 font-sans text-[11px] font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-50",
+                        "inline-flex h-8 shrink-0 items-center justify-center gap-1 rounded-full px-3 font-sans text-[11px] font-bold uppercase tracking-[0.06em] transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] hover:-translate-y-[0.5px] active:translate-y-0 active:scale-[0.97] disabled:cursor-not-allowed disabled:opacity-50",
                         !available
-                          ? "border border-line-strong bg-surface text-muted"
+                          ? "btn-ivory-luminous text-muted"
                           : isAdded
-                            ? "border border-line-strong bg-cream text-navy"
-                            : "btn-gold-luminous text-navy-deep"
+                            ? "btn-gold-luminous ring-2 ring-[#173b82]/35 text-[#0e172a]"
+                            : "btn-gold-luminous"
                       )}
                     >
                       {available &&
                         (isAdded ? (
                           <Check className="h-3 w-3" strokeWidth={2.4} aria-hidden="true" />
                         ) : (
-                          <Plus className="h-3 w-3" strokeWidth={2.2} aria-hidden="true" />
+                          <Plus className="h-3 w-3" strokeWidth={2.3} aria-hidden="true" />
                         ))}
-                      <span className="hidden sm:inline">
+                      <span>
                         {!available ? "Out" : isAdded ? "Added" : "Add"}
                       </span>
                     </button>
@@ -495,14 +495,14 @@ export function GlobalSearchBar({ className }: GlobalSearchBarProps) {
 
         {/* View all footer CTA */}
         {trimmed && matchedProducts.length > 0 && (
-          <div className="bg-cream/60 p-2.5">
+          <div className="bg-cream/55 p-2">
             <button
               type="button"
               onClick={() => commitSearch(trimmed)}
-              className="flex w-full items-center justify-center gap-2 rounded-lg py-2 font-sans text-[12px] font-semibold text-navy transition-colors hover:bg-cream"
+              className="flex w-full items-center justify-center gap-2 rounded-lg py-2.5 font-sans text-[11.5px] font-bold uppercase tracking-[0.09em] text-navy transition-colors hover:bg-cream"
             >
               View all {matchedProducts.length} results for &ldquo;{trimmed}&rdquo;
-              <ArrowRight className="h-3.5 w-3.5" strokeWidth={1.8} aria-hidden="true" />
+              <ArrowRight className="h-3.5 w-3.5" strokeWidth={1.9} aria-hidden="true" />
             </button>
           </div>
         )}
@@ -539,8 +539,8 @@ export function GlobalSearchBar({ className }: GlobalSearchBarProps) {
               data-testid="header-search-input"
               autoComplete="off"
               className={cn(
-                "h-9.5 w-40 rounded-full border border-line-strong bg-surface pl-9 text-[12.5px] font-medium text-ink shadow-[inset_0_1px_2px_rgba(14,24,40,0.04)] transition-all duration-200 placeholder:text-muted focus:border-[#c9a43b] focus:outline-none focus:ring-2 focus:ring-gold/25 lg:w-44 xl:w-56 xl:focus:w-64 2xl:w-60 2xl:focus:w-72",
-                query ? "pr-9" : "pr-11 lg:pr-12"
+                "h-9.5 w-36 rounded-full border border-line-strong bg-surface pl-9 text-[12.5px] font-medium text-ink shadow-[inset_0_1px_2px_rgba(14,24,40,0.04)] transition-all duration-200 placeholder:text-muted focus:border-[#c9a43b] focus:outline-none focus:ring-2 focus:ring-[#f0c400]/20 lg:w-36 xl:w-44 xl:focus:w-52 2xl:w-56 2xl:focus:w-64",
+                query ? "pr-9" : "pr-3 2xl:pr-12"
               )}
             />
             {query ? (
@@ -557,7 +557,7 @@ export function GlobalSearchBar({ className }: GlobalSearchBarProps) {
                 <X className="h-3.5 w-3.5" strokeWidth={2} aria-hidden="true" />
               </button>
             ) : (
-              <kbd className="pointer-events-none absolute right-2.5 hidden rounded border border-line bg-cream px-1.5 py-0.5 text-[10px] font-semibold text-muted lg:inline-block">
+              <kbd className="pointer-events-none absolute right-2.5 hidden rounded border border-line bg-cream px-1.5 py-0.5 text-[10px] font-semibold text-muted 2xl:inline-block">
                 ⌘K
               </kbd>
             )}
@@ -567,7 +567,7 @@ export function GlobalSearchBar({ className }: GlobalSearchBarProps) {
         {open && (
           <div
             data-testid="header-search-dropdown"
-            className="scrollbar-refined absolute right-0 top-[calc(100%+8px)] z-50 max-h-[min(560px,76dvh)] w-[min(460px,calc(100vw-2rem))] overflow-y-auto rounded-2xl border border-[#c9ad63]/55 bg-surface shadow-[0_24px_64px_rgba(14,24,40,0.22)]"
+            className="scrollbar-refined absolute right-0 top-[calc(100%+8px)] z-50 max-h-[min(560px,76dvh)] w-[min(480px,calc(100vw-2rem))] overflow-y-auto rounded-2xl border border-[#cbb062]/65 bg-surface shadow-[0_24px_64px_rgba(14,24,40,0.2)]"
           >
             {renderResults(false)}
           </div>
@@ -583,9 +583,9 @@ export function GlobalSearchBar({ className }: GlobalSearchBarProps) {
         }}
         aria-label="Search catalog"
         data-testid="mobile-search-open-btn"
-        className="inline-flex h-11 w-11 items-center justify-center rounded-full text-ink transition-colors hover:bg-cream hover:text-navy focus-visible:outline-2 focus-visible:outline-navy md:hidden"
+        className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-ink transition-colors hover:bg-cream hover:text-navy focus-visible:outline-2 focus-visible:outline-navy sm:h-10 sm:w-10 md:hidden"
       >
-        <Search className="h-[18px] w-[18px]" strokeWidth={1.7} aria-hidden="true" />
+        <Search className="h-[17px] w-[17px] sm:h-[18px] sm:w-[18px]" strokeWidth={1.75} aria-hidden="true" />
       </button>
 
       {/* Mobile live search overlay */}

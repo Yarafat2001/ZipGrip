@@ -14,6 +14,7 @@ import {
 } from "@/lib/api/giftWrap";
 import { ApiProblemError } from "@/lib/api/problemDetails";
 import { formatMoney } from "@/lib/utils";
+import { resolveProductImageUrl } from "@/lib/mediaAssets";
 import { useTenant } from "@/features/tenant/TenantContext";
 import { useAuth } from "@/features/auth/AuthContext";
 import { useOrderTracking } from "@/features/orders/OrderTrackingContext";
@@ -161,10 +162,10 @@ export function CheckoutPage() {
 
         {gift && (
           <div
-            className="mx-auto mt-6 max-w-sm border border-line-strong bg-[#fffdf7] p-5 text-center"
+            className="mx-auto mt-6 max-w-sm rounded-xl border border-line-strong bg-surface p-5 text-center"
             data-testid="confirm-gift-card"
           >
-            <div className="border border-gold/55 px-4 py-5">
+            <div className="rounded-lg border border-gold/55 px-4 py-5">
               <p className="inline-flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-[0.16em] text-gold-text">
                 <Gift className="h-3.5 w-3.5" strokeWidth={1.6} aria-hidden="true" />
                 {gift.label}
@@ -200,7 +201,7 @@ export function CheckoutPage() {
             <Truck className="h-4 w-4" strokeWidth={1.6} aria-hidden="true" />
             Track this order
           </Button>
-          <Button asChild variant="gold" size="lg">
+          <Button asChild variant="primary" size="lg">
             <Link to="/">Continue browsing</Link>
           </Button>
         </div>
@@ -228,7 +229,7 @@ export function CheckoutPage() {
       <section className="mx-auto max-w-xl px-4 py-20 text-center">
         <h1 className="font-sans text-3xl font-semibold text-navy">Your bag is empty</h1>
         <p className="mt-2 text-sm text-secondary">Add items to your bag before checking out.</p>
-        <Button asChild variant="gold" size="lg" className="mt-6">
+        <Button asChild variant="primary" size="lg" className="mt-6">
           <Link to="/shop">Explore the collection</Link>
         </Button>
       </section>
@@ -575,11 +576,12 @@ export function CheckoutPage() {
             {items.map(({ product, quantity }) => (
               <li key={product.id} className="flex items-center gap-3 py-3 text-xs">
                 <img
-                  src={product.imageUrl}
+                  src={resolveProductImageUrl(product)}
                   alt={product.name}
                   width={56}
                   height={56}
                   decoding="async"
+                  referrerPolicy="no-referrer"
                   className="h-14 w-14 shrink-0 border border-line object-cover"
                 />
                 <div className="min-w-0 flex-1">
@@ -649,7 +651,7 @@ export function CheckoutPage() {
 
           <Button
             type="submit"
-            variant="gold"
+            variant="primary"
             size="lg"
             className="mt-6 w-full"
             disabled={submitting}

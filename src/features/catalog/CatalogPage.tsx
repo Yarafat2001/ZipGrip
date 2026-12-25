@@ -24,7 +24,7 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { useTenant } from "@/features/tenant/TenantContext";
-import { formatMoney } from "@/lib/utils";
+import { cn, formatMoney } from "@/lib/utils";
 import { CatalogFilterSidebar } from "./CatalogFilterSidebar";
 import { ProductCard } from "./ProductCard";
 import { ProductGridSkeleton } from "./ProductGridSkeleton";
@@ -211,11 +211,11 @@ export function CatalogPage() {
 
   const filterButtonClass = (active: boolean) =>
     active
-      ? "btn-gold-luminous inline-flex min-h-10 items-center rounded-full px-4 py-2 text-xs font-bold tracking-[0.04em] text-navy-deep focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-navy"
-      : "inline-flex min-h-10 items-center rounded-full border border-line-strong bg-surface px-4 py-2 text-xs font-medium text-secondary shadow-[inset_0_1px_0_rgba(255,255,255,0.9)] transition-all hover:border-[#c8a33a]/60 hover:bg-cream hover:text-navy-deep focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-navy";
+      ? "btn-gold-luminous inline-flex h-9 shrink-0 items-center rounded-full px-4 text-xs font-bold tracking-[0.02em] text-[#0e172a] transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] hover:-translate-y-[0.5px] active:translate-y-0 active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-navy"
+      : "btn-ivory-luminous inline-flex h-9 shrink-0 items-center rounded-full px-4 text-xs font-semibold tracking-[0.015em] text-secondary transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] hover:-translate-y-[0.5px] hover:text-navy-deep active:translate-y-0 active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-navy";
 
   return (
-    <div className="mx-auto max-w-[1320px] px-4 py-8 sm:px-6 sm:py-12">
+    <div className="mx-auto max-w-[1320px] px-3 py-6 sm:px-6 sm:py-12">
       {/* Category editorial banner */}
       <div className="relative mb-7 flex min-h-[260px] items-center overflow-hidden bg-overlay text-surface sm:min-h-[300px]">
         <img
@@ -284,14 +284,28 @@ export function CatalogPage() {
           />
           <Input
             id="catalog-search"
-            type="search"
+            type="text"
+            role="searchbox"
             value={search}
             onChange={(e) => handleSearchChange(e.target.value)}
             placeholder="Search finds..."
             maxLength={80}
             autoComplete="off"
-            className="h-10 rounded-full border-line-strong bg-surface pl-10 pr-4"
+            className={cn(
+              "h-10 rounded-full border-line-strong bg-surface pl-10",
+              search ? "pr-9" : "pr-4"
+            )}
           />
+          {search && (
+            <button
+              type="button"
+              onClick={() => handleSearchChange("")}
+              aria-label="Clear catalog search"
+              className="absolute right-2.5 top-1/2 inline-flex h-6 w-6 -translate-y-1/2 items-center justify-center rounded-full text-muted transition-colors hover:bg-cream hover:text-navy"
+            >
+              <X className="h-3.5 w-3.5" strokeWidth={2} aria-hidden="true" />
+            </button>
+          )}
         </div>
       </div>
 
@@ -300,7 +314,7 @@ export function CatalogPage() {
         {/* Desktop luxury filter sidebar */}
         <aside
           aria-label="Catalog filters and sorting"
-          className="hidden self-start border border-line bg-surface p-5 lg:sticky lg:top-24 lg:block"
+          className="hidden self-start rounded-xl border border-line bg-surface p-5 lg:sticky lg:top-24 lg:block"
         >
           <CatalogFilterSidebar
             filters={filters}
@@ -389,7 +403,7 @@ export function CatalogPage() {
                   type="button"
                   onClick={chip.onRemove}
                   aria-label={`Remove filter ${chip.label}`}
-                  className="inline-flex min-h-8 items-center gap-1.5 rounded-full border border-navy/25 bg-cream px-3 py-1 text-xs font-medium text-navy transition-colors hover:border-navy hover:bg-cream-gold focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-navy"
+                  className="btn-ivory-luminous inline-flex min-h-8 items-center gap-1.5 rounded-full px-3 py-1 text-xs font-semibold text-navy-deep transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] hover:-translate-y-[0.5px] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-navy"
                 >
                   <span>{chip.label}</span>
                   <X className="h-3 w-3 text-navy/70" strokeWidth={2} aria-hidden="true" />
@@ -421,7 +435,7 @@ export function CatalogPage() {
             </div>
           ) : products.length > 0 ? (
             <div
-              className="grid grid-cols-2 gap-4 sm:gap-6 md:grid-cols-3"
+              className="grid grid-cols-2 gap-3 sm:gap-6 md:grid-cols-3"
               data-testid="shop-product-grid"
             >
               {products.map((product) => (
@@ -440,7 +454,7 @@ export function CatalogPage() {
               {activeFilterCount > 0 && (
                 <Button
                   type="button"
-                  variant="gold"
+                  variant="primary"
                   size="sm"
                   className="mt-5"
                   onClick={handleResetFilters}
@@ -484,7 +498,7 @@ export function CatalogPage() {
           <div className="border-t border-line bg-cream p-4">
             <Button
               type="button"
-              variant="gold"
+              variant="primary"
               className="tabular w-full"
               onClick={() => setMobileFiltersOpen(false)}
             >

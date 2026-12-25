@@ -258,7 +258,7 @@ export function OrderTrackingModal() {
             </div>
             <Button
               type="submit"
-              variant="gold"
+              variant="primary"
               className="h-11 shrink-0 px-7"
               data-testid="track-order-submit"
             >
@@ -569,7 +569,7 @@ export function OrderTrackingModal() {
               {/* Gift Presentation Note (non-PII summary) */}
               {order.giftWrap && (
                 <div
-                  className="flex items-center gap-3 border border-gold/50 bg-[#fffdf7] px-4 py-3 text-xs text-navy"
+                  className="flex items-center gap-3 rounded-xl border border-gold/50 bg-surface px-4 py-3 text-xs text-navy"
                   data-testid="tracking-gift-badge"
                 >
                   <Gift className="h-4 w-4 shrink-0 text-gold-text" strokeWidth={1.6} aria-hidden="true" />
@@ -598,7 +598,8 @@ export function OrderTrackingModal() {
                           height={48}
                           loading="lazy"
                           decoding="async"
-                          className="h-12 w-12 shrink-0 border border-line object-cover"
+                          referrerPolicy="no-referrer"
+                          className="h-12 w-12 shrink-0 rounded-lg border border-line object-cover"
                         />
                         <div className="min-w-0 flex-1">
                           <p className="truncate font-semibold text-navy">{item.name}</p>

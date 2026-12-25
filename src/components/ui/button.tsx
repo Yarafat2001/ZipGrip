@@ -4,25 +4,23 @@ import { cva, type VariantProps } from "class-variance-authority";
 import { cn } from "@/lib/utils";
 
 const buttonVariants = cva(
-  "inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-full text-sm font-semibold tracking-[0.02em] transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-navy disabled:pointer-events-none disabled:opacity-50",
+  "inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-full text-sm font-semibold tracking-[0.015em] transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] hover:-translate-y-[0.5px] active:translate-y-0 active:scale-[0.985] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-navy disabled:pointer-events-none disabled:opacity-50",
   {
     variants: {
       variant: {
-        primary: "btn-navy-luminous text-[#f6f4ee]",
-        navy: "btn-navy-luminous text-[#f6f4ee]",
-        gold: "btn-gold-luminous text-[#0e2350]",
+        primary: "btn-gold-luminous font-semibold text-[#0e172a]",
+        navy: "btn-gold-luminous font-semibold text-[#0e172a]",
+        gold: "btn-gold-luminous font-bold uppercase tracking-[0.06em] text-[#0e172a]",
         secondary: "btn-ivory-luminous text-navy-deep",
-        light:
-          "bg-[linear-gradient(180deg,#ffffff_0%,#fcf6e6_100%)] border border-[#e6cb72]/55 text-[#0e2350] shadow-[inset_0_1px_0_rgba(255,255,255,0.95),0_12px_30px_rgba(8,14,26,0.22)] hover:border-[#cfa42b]/80 hover:bg-[linear-gradient(180deg,#ffffff_0%,#f8edd0_100%)]",
-        outline:
-          "border border-line-strong bg-surface text-ink hover:border-[#c8a33a]/65 hover:bg-cream",
+        light: "btn-light-luminous text-[#173b82]",
+        outline: "btn-outline-tactile text-ink",
         ghost:
-          "bg-transparent text-secondary hover:bg-cream hover:text-ink",
+          "bg-transparent text-secondary hover:translate-y-0 hover:bg-cream hover:text-ink",
       },
       size: {
-        sm: "h-9 px-4 text-xs",
-        md: "h-10 px-5 text-xs tracking-[0.04em]",
-        lg: "h-12 px-7 text-xs uppercase tracking-[0.09em]",
+        sm: "h-8.5 px-3.5 text-xs",
+        md: "h-10 px-5 text-xs tracking-[0.03em]",
+        lg: "h-11 px-7 text-xs uppercase tracking-[0.08em]",
         icon: "h-9 w-9 p-0",
       },
     },

@@ -381,6 +381,20 @@ interface PriceAlertRecord {
   updatedAtUtc: string;
 }
 
+type RestockAlertChannel = "email" | "sms";
+
+interface RestockAlertRecord {
+  id: string;
+  tenantId: string;
+  productId: number;
+  userId: string | null;
+  channel: RestockAlertChannel;
+  contact: string;
+  maskedContact: string;
+  quantity: number;
+  createdAtUtc: string;
+}
+
 interface TenantScopedRequest extends Request {
   tenantId?: string;
 }
@@ -616,6 +630,11 @@ const CATALOG_ROWS: ReadonlyArray<
   ],
 ];
 
+const DEFAULT_OUT_OF_STOCK_SLUGS = new Set([
+  "mulberry-silk-scarf",
+  "washed-linen-table-runner",
+]);
+
 function buildCatalog(idOffset: number, tenantId: string): ProductRecord[] {
   return CATALOG_ROWS.map(([slug, name, categoryId, subcategory, price, tag, description], i) => ({
     id: idOffset + i + 1,
@@ -628,7 +647,7 @@ function buildCatalog(idOffset: number, tenantId: string): ProductRecord[] {
     tag,
     imageUrl: `/assets/products/${slug}.webp`,
     description,
-    inStock: true,
+    inStock: !DEFAULT_OUT_OF_STOCK_SLUGS.has(slug),
   }));
 }
 
@@ -792,6 +811,28 @@ function isSecureRequest(req: Request): boolean {
   return req.secure || req.protocol === "https";
 }
 
+function getAppUrl(req?: Request): string {
+  const configured = process.env.APP_URL?.trim();
+  if (configured && /^https?:\/\//i.test(configured)) {
+    return configured.replace(/\/+$/, "");
+  }
+  if (req) {
+    const rawHost =
+      (typeof req.headers["x-forwarded-host"] === "string"
+        ? req.headers["x-forwarded-host"].split(",")[0]?.trim()
+        : undefined) ?? req.headers.host;
+    if (rawHost) {
+      const proto = isSecureRequest(req) ? "https" : "http";
+      return `${proto}://${rawHost}`;
+    }
+  }
+  return "http://localhost:3000";
+}
+
+function getOAuthCallbackUrl(req?: Request): string {
+  return `${getAppUrl(req)}/auth/callback`;
+}
+
 function setRefreshCookie(req: Request, res: Response, token: string, expiresAtMs: number): void {
   const secure = isSecureRequest(req);
   const parts = [
@@ -801,7 +842,7 @@ function setRefreshCookie(req: Request, res: Response, token: string, expiresAtM
     "HttpOnly",
   ];
   if (secure) {
-    parts.push("Secure", "SameSite=None", "Partitioned");
+    parts.push("Secure", "SameSite=None");
   } else {
     parts.push("SameSite=Lax");
   }
@@ -818,7 +859,7 @@ function clearRefreshCookie(req: Request, res: Response): void {
     "HttpOnly",
   ];
   if (secure) {
-    parts.push("Secure", "SameSite=None", "Partitioned");
+    parts.push("Secure", "SameSite=None");
   } else {
     parts.push("SameSite=Lax");
   }
@@ -829,11 +870,16 @@ function verifySameOriginForCookiePost(req: Request): boolean {
   const origin = req.headers.origin;
   if (!origin) return true;
   const host = (req.headers["x-forwarded-host"] as string | undefined) ?? req.headers.host;
-  if (!host) return false;
   try {
-    const originHost = new URL(origin).host;
+    const parsedOrigin = new URL(origin);
+    const configuredAppUrl = process.env.APP_URL?.trim();
+    if (configuredAppUrl && /^https?:\/\//i.test(configuredAppUrl)) {
+      const configuredOrigin = new URL(configuredAppUrl).origin;
+      if (parsedOrigin.origin === configuredOrigin) return true;
+    }
+    if (!host) return false;
     const expectedHost = host.split(",")[0]?.trim();
-    return originHost === expectedHost;
+    return parsedOrigin.host === expectedHost;
   } catch {
     return false;
   }
@@ -845,13 +891,480 @@ function verifySameOriginForCookiePost(req: Request): boolean {
 
 const usersById = new Map<string, UserRecord>();
 const usersByEmail = new Map<string, UserRecord>();
+const oauthIdentities = new Map<string, string>();
 const refreshTokensByHash = new Map<string, RefreshTokenRecord>();
 const cartsByKey = new Map<string, CartLineDto[]>();
+const userCartsByKey = new Map<string, CartLineDto[]>();
+const passwordResetTokensByHash = new Map<
+  string,
+  { userId: string; expiresAtMs: number }
+>();
 const ordersByNumber = new Map<string, OrderRecord>();
 const reviewsByKey = new Map<string, ReviewRecord[]>();
 const loyaltyByUserId = new Map<string, UserLoyaltyState>();
 const priceAlertsByKey = new Map<string, PriceAlertRecord>();
+const restockAlertsByKey = new Map<string, RestockAlertRecord>();
 const circleSubscribers = new Map<string, { email: string; tenantId: string; subscribedAtUtc: string }>();
+
+// ---------------------------------------------------------------------------
+// OAuth 2.0 State & Provider Configuration
+// ---------------------------------------------------------------------------
+
+type OAuthProviderId = "google" | "facebook" | "github";
+
+interface PendingOAuthState {
+  provider: OAuthProviderId;
+  tenantId: string;
+  nonceHashHex: string;
+  codeVerifier: string;
+  redirectUri: string;
+  expiresAtMs: number;
+}
+
+const OAUTH_STATE_COOKIE_NAME = "zipgrip_oauth_state";
+const OAUTH_STATE_TTL_MS = 10 * 60 * 1000;
+const OAUTH_STATE_MAX_ENTRIES = 1000;
+const VALID_OAUTH_PROVIDERS: readonly OAuthProviderId[] = ["google", "facebook", "github"];
+
+const oauthStateGlobal = globalThis as typeof globalThis & {
+  __zipgripOAuthStates?: Map<string, PendingOAuthState>;
+};
+const pendingOAuthStates: Map<string, PendingOAuthState> =
+  oauthStateGlobal.__zipgripOAuthStates ?? new Map<string, PendingOAuthState>();
+oauthStateGlobal.__zipgripOAuthStates = pendingOAuthStates;
+
+function isOAuthProvider(value: unknown): value is OAuthProviderId {
+  return typeof value === "string" && (VALID_OAUTH_PROVIDERS as readonly string[]).includes(value);
+}
+
+interface OAuthProviderCredentials {
+  id: OAuthProviderId;
+  name: string;
+  clientIdEnv: string;
+  clientSecretEnv: string;
+  clientId: string;
+  clientSecret: string;
+}
+
+function getOAuthProviderCredentials(provider: OAuthProviderId): OAuthProviderCredentials {
+  switch (provider) {
+    case "google":
+      return {
+        id: "google",
+        name: "Google",
+        clientIdEnv: "GOOGLE_CLIENT_ID",
+        clientSecretEnv: "GOOGLE_CLIENT_SECRET",
+        clientId: process.env.GOOGLE_CLIENT_ID?.trim() ?? "",
+        clientSecret: process.env.GOOGLE_CLIENT_SECRET?.trim() ?? "",
+      };
+    case "facebook":
+      return {
+        id: "facebook",
+        name: "Facebook",
+        clientIdEnv: "FACEBOOK_APP_ID",
+        clientSecretEnv: "FACEBOOK_APP_SECRET",
+        clientId: process.env.FACEBOOK_APP_ID?.trim() ?? "",
+        clientSecret: process.env.FACEBOOK_APP_SECRET?.trim() ?? "",
+      };
+    case "github":
+      return {
+        id: "github",
+        name: "GitHub",
+        clientIdEnv: "GITHUB_CLIENT_ID",
+        clientSecretEnv: "GITHUB_CLIENT_SECRET",
+        clientId: process.env.GITHUB_CLIENT_ID?.trim() ?? "",
+        clientSecret: process.env.GITHUB_CLIENT_SECRET?.trim() ?? "",
+      };
+  }
+}
+
+function listMissingOAuthEnvKeys(creds: OAuthProviderCredentials): string[] {
+  const missing: string[] = [];
+  if (!creds.clientId) missing.push(creds.clientIdEnv);
+  if (!creds.clientSecret) missing.push(creds.clientSecretEnv);
+  return missing;
+}
+
+function setOAuthStateCookie(req: Request, res: Response, nonce: string, expiresAtMs: number): void {
+  const secure = isSecureRequest(req);
+  const parts = [
+    `${OAUTH_STATE_COOKIE_NAME}=${encodeURIComponent(nonce)}`,
+    "Path=/auth/callback",
+    `Expires=${new Date(expiresAtMs).toUTCString()}`,
+    "HttpOnly",
+  ];
+  if (secure) {
+    parts.push("Secure", "SameSite=None");
+  } else {
+    parts.push("SameSite=Lax");
+  }
+  res.append("Set-Cookie", parts.join("; "));
+}
+
+function clearOAuthStateCookie(req: Request, res: Response): void {
+  const secure = isSecureRequest(req);
+  const parts = [
+    `${OAUTH_STATE_COOKIE_NAME}=`,
+    "Path=/auth/callback",
+    "Expires=Thu, 01 Jan 1970 00:00:00 GMT",
+    "Max-Age=0",
+    "HttpOnly",
+  ];
+  if (secure) {
+    parts.push("Secure", "SameSite=None");
+  } else {
+    parts.push("SameSite=Lax");
+  }
+  res.append("Set-Cookie", parts.join("; "));
+}
+
+function pruneExpiredOAuthStates(nowMs = Date.now()): void {
+  for (const [key, entry] of pendingOAuthStates.entries()) {
+    if (entry.expiresAtMs <= nowMs) {
+      pendingOAuthStates.delete(key);
+    }
+  }
+  while (pendingOAuthStates.size >= OAUTH_STATE_MAX_ENTRIES) {
+    const oldestKey = pendingOAuthStates.keys().next().value;
+    if (!oldestKey) break;
+    pendingOAuthStates.delete(oldestKey);
+  }
+}
+
+function createOAuthTransaction(
+  provider: OAuthProviderId,
+  tenantId: string,
+  redirectUri: string
+): { state: string; nonce: string; codeVerifier: string; codeChallenge: string; expiresAtMs: number } {
+  const nowMs = Date.now();
+  pruneExpiredOAuthStates(nowMs);
+  const state = crypto.randomBytes(32).toString("hex");
+  const nonce = crypto.randomBytes(32).toString("hex");
+  const codeVerifier = crypto.randomBytes(32).toString("base64url");
+  const codeChallenge = crypto.createHash("sha256").update(codeVerifier).digest("base64url");
+  const expiresAtMs = nowMs + OAUTH_STATE_TTL_MS;
+
+  pendingOAuthStates.set(state, {
+    provider,
+    tenantId,
+    nonceHashHex: hashToken(nonce),
+    codeVerifier,
+    redirectUri,
+    expiresAtMs,
+  });
+
+  return { state, nonce, codeVerifier, codeChallenge, expiresAtMs };
+}
+
+function consumeOAuthTransaction(state: string, nonceCookie: string | undefined): PendingOAuthState | null {
+  const entry = pendingOAuthStates.get(state);
+  if (!entry) return null;
+  // Single-use state consumption
+  pendingOAuthStates.delete(state);
+
+  if (entry.expiresAtMs <= Date.now() || !nonceCookie) {
+    return null;
+  }
+
+  const providedHash = Buffer.from(hashToken(nonceCookie), "hex");
+  const expectedHash = Buffer.from(entry.nonceHashHex, "hex");
+  if (
+    providedHash.length !== expectedHash.length ||
+    !crypto.timingSafeEqual(providedHash, expectedHash)
+  ) {
+    return null;
+  }
+  return entry;
+}
+
+function buildOAuthAuthorizeUrl(
+  creds: OAuthProviderCredentials,
+  redirectUri: string,
+  state: string,
+  codeChallenge: string
+): string {
+  switch (creds.id) {
+    case "google": {
+      const params = new URLSearchParams({
+        client_id: creds.clientId,
+        redirect_uri: redirectUri,
+        response_type: "code",
+        scope: "openid email profile",
+        state,
+        code_challenge: codeChallenge,
+        code_challenge_method: "S256",
+        prompt: "select_account",
+      });
+      return `https://accounts.google.com/o/oauth2/v2/auth?${params.toString()}`;
+    }
+    case "facebook": {
+      const params = new URLSearchParams({
+        client_id: creds.clientId,
+        redirect_uri: redirectUri,
+        response_type: "code",
+        scope: "email,public_profile",
+        state,
+      });
+      return `https://www.facebook.com/v20.0/dialog/oauth?${params.toString()}`;
+    }
+    case "github": {
+      const params = new URLSearchParams({
+        client_id: creds.clientId,
+        redirect_uri: redirectUri,
+        scope: "read:user user:email",
+        state,
+        code_challenge: codeChallenge,
+        code_challenge_method: "S256",
+      });
+      return `https://github.com/login/oauth/authorize?${params.toString()}`;
+    }
+  }
+}
+
+interface VerifiedOAuthProfile {
+  externalId: string;
+  email: string;
+  fullName: string;
+}
+
+async function exchangeOAuthCodeForProfile(
+  creds: OAuthProviderCredentials,
+  code: string,
+  pending: PendingOAuthState
+): Promise<VerifiedOAuthProfile> {
+  if (creds.id === "google") {
+    const tokenRes = await fetch("https://oauth2.googleapis.com/token", {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded", Accept: "application/json" },
+      body: new URLSearchParams({
+        code,
+        client_id: creds.clientId,
+        client_secret: creds.clientSecret,
+        redirect_uri: pending.redirectUri,
+        grant_type: "authorization_code",
+        code_verifier: pending.codeVerifier,
+      }),
+    });
+    const tokenJson = (await tokenRes.json().catch(() => ({}))) as {
+      access_token?: string;
+      error?: string;
+      error_description?: string;
+    };
+    if (!tokenRes.ok || !tokenJson.access_token) {
+      throw new Error(tokenJson.error_description || tokenJson.error || "Google token exchange failed.");
+    }
+
+    const userRes = await fetch("https://openidconnect.googleapis.com/v1/userinfo", {
+      headers: { Authorization: `Bearer ${tokenJson.access_token}`, Accept: "application/json" },
+    });
+    const profile = (await userRes.json().catch(() => ({}))) as {
+      sub?: string;
+      email?: string;
+      email_verified?: boolean;
+      name?: string;
+    };
+    if (!userRes.ok || !profile.sub || !profile.email || profile.email_verified !== true) {
+      throw new Error("Google account must have a verified email address.");
+    }
+    return {
+      externalId: profile.sub,
+      email: profile.email.trim().toLowerCase(),
+      fullName: (profile.name?.trim() || profile.email.split("@")[0] || "ZipGrip Member").slice(0, 120),
+    };
+  }
+
+  if (creds.id === "facebook") {
+    const tokenParams = new URLSearchParams({
+      client_id: creds.clientId,
+      client_secret: creds.clientSecret,
+      redirect_uri: pending.redirectUri,
+      code,
+    });
+    const tokenRes = await fetch(
+      `https://graph.facebook.com/v20.0/oauth/access_token?${tokenParams.toString()}`,
+      { headers: { Accept: "application/json" } }
+    );
+    const tokenJson = (await tokenRes.json().catch(() => ({}))) as {
+      access_token?: string;
+      error?: { message?: string };
+    };
+    if (!tokenRes.ok || !tokenJson.access_token) {
+      throw new Error(tokenJson.error?.message || "Facebook token exchange failed.");
+    }
+
+    const meParams = new URLSearchParams({
+      fields: "id,name,email",
+      access_token: tokenJson.access_token,
+    });
+    const userRes = await fetch(`https://graph.facebook.com/v20.0/me?${meParams.toString()}`, {
+      headers: { Accept: "application/json" },
+    });
+    const profile = (await userRes.json().catch(() => ({}))) as {
+      id?: string;
+      name?: string;
+      email?: string;
+      error?: { message?: string };
+    };
+    if (!userRes.ok || !profile.id || !profile.email || !EMAIL_PATTERN.test(profile.email.trim())) {
+      throw new Error(
+        "Facebook did not return a verified email address. Please allow email access or sign in with email."
+      );
+    }
+    return {
+      externalId: profile.id,
+      email: profile.email.trim().toLowerCase(),
+      fullName: (profile.name?.trim() || profile.email.split("@")[0] || "ZipGrip Member").slice(0, 120),
+    };
+  }
+
+  // GitHub
+  const tokenRes = await fetch("https://github.com/login/oauth/access_token", {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded", Accept: "application/json" },
+    body: new URLSearchParams({
+      client_id: creds.clientId,
+      client_secret: creds.clientSecret,
+      code,
+      redirect_uri: pending.redirectUri,
+      code_verifier: pending.codeVerifier,
+    }),
+  });
+  const tokenJson = (await tokenRes.json().catch(() => ({}))) as {
+    access_token?: string;
+    error_description?: string;
+    error?: string;
+  };
+  if (!tokenRes.ok || !tokenJson.access_token) {
+    throw new Error(tokenJson.error_description || tokenJson.error || "GitHub token exchange failed.");
+  }
+
+  const ghHeaders = {
+    Authorization: `Bearer ${tokenJson.access_token}`,
+    Accept: "application/vnd.github+json",
+    "User-Agent": "ZipGrip-Storefront",
+  };
+  const [userRes, emailsRes] = await Promise.all([
+    fetch("https://api.github.com/user", { headers: ghHeaders }),
+    fetch("https://api.github.com/user/emails", { headers: ghHeaders }),
+  ]);
+
+  const userProfile = (await userRes.json().catch(() => ({}))) as {
+    id?: number | string;
+    name?: string | null;
+    login?: string;
+  };
+  const emailList = (await emailsRes.json().catch(() => [])) as Array<{
+    email?: string;
+    primary?: boolean;
+    verified?: boolean;
+  }>;
+
+  const verifiedEmail =
+    (Array.isArray(emailList)
+      ? emailList.find((e) => e.verified && e.primary && typeof e.email === "string") ??
+        emailList.find((e) => e.verified && typeof e.email === "string")
+      : undefined)?.email ?? "";
+
+  if (!userRes.ok || userProfile.id === undefined || !verifiedEmail || !EMAIL_PATTERN.test(verifiedEmail)) {
+    throw new Error("GitHub account must have a verified email address.");
+  }
+
+  return {
+    externalId: String(userProfile.id),
+    email: verifiedEmail.trim().toLowerCase(),
+    fullName: (
+      userProfile.name?.trim() ||
+      userProfile.login?.trim() ||
+      verifiedEmail.split("@")[0] ||
+      "ZipGrip Member"
+    ).slice(0, 120),
+  };
+}
+
+function findOrCreateOAuthUser(provider: OAuthProviderId, profile: VerifiedOAuthProfile): UserRecord {
+  const identityKey = `${provider}:${profile.externalId}`;
+  const linkedId = oauthIdentities.get(identityKey);
+  if (linkedId) {
+    const existingById = usersById.get(linkedId);
+    if (existingById) return existingById;
+  }
+
+  const existingByEmail = usersByEmail.get(profile.email);
+  if (existingByEmail) {
+    oauthIdentities.set(identityKey, existingByEmail.id);
+    return existingByEmail;
+  }
+
+  const created: UserRecord = {
+    id: `usr_${crypto.randomUUID().replace(/-/g, "")}`,
+    fullName: profile.fullName.length >= 2 ? profile.fullName : "ZipGrip Member",
+    email: profile.email,
+    role: "customer",
+    passwordHash: hashPassword(crypto.randomBytes(32).toString("base64url")),
+    createdAtUtc: new Date().toISOString(),
+  };
+  usersById.set(created.id, created);
+  usersByEmail.set(created.email, created);
+  oauthIdentities.set(identityKey, created.id);
+  return created;
+}
+
+function renderOAuthCallbackHtml(options: {
+  ok: boolean;
+  provider?: OAuthProviderId | string;
+  message: string;
+}): string {
+  const payload = JSON.stringify({
+    type: options.ok ? "OAUTH_AUTH_SUCCESS" : "OAUTH_AUTH_ERROR",
+    provider: options.provider ?? null,
+    message: options.message,
+  }).replace(/</g, "\\u003c");
+
+  const safeTitle = options.ok ? "Signed in to ZipGrip" : "Sign-in could not complete";
+  const escapedMessage = options.message
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+
+  return `<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>${safeTitle}</title>
+    <style>
+      body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#FBF9F5;color:#111D33;font-family:system-ui,-apple-system,sans-serif;padding:24px;}
+      .card{max-width:380px;width:100%;background:#FFFFFF;border:1px solid #E2DCCE;border-radius:16px;padding:24px;text-align:center;box-shadow:0 12px 32px rgba(14,24,40,0.08);}
+      h1{margin:0 0 8px;font-size:18px;font-weight:600;}
+      p{margin:0 0 18px;font-size:13px;line-height:1.5;color:#515D72;}
+      button{appearance:none;border:0;border-radius:999px;background:#111D33;color:#FBF9F5;font-size:13px;font-weight:600;padding:10px 20px;cursor:pointer;}
+    </style>
+  </head>
+  <body>
+    <div class="card">
+      <h1>${safeTitle}</h1>
+      <p>${escapedMessage}</p>
+      <button type="button" onclick="window.close()">Close window</button>
+    </div>
+    <script>
+      (function () {
+        var payload = ${payload};
+        try {
+          if (window.opener && !window.opener.closed) {
+            window.opener.postMessage(payload, window.location.origin);
+          }
+        } catch (e) {}
+        if (payload.type === "OAUTH_AUTH_SUCCESS") {
+          setTimeout(function () {
+            try { window.close(); } catch (e) {}
+          }, 250);
+        }
+      })();
+    </script>
+  </body>
+</html>`;
+}
 
 function requireBearerUser(req: Request, res: Response): UserRecord | null {
   const authHeader = req.headers.authorization;
@@ -1927,41 +2440,25 @@ function getValidCartId(req: Request): string | null {
   return CART_ID_PATTERN.test(cartId) ? cartId : null;
 }
 
-app.get("/api/v1/cart", cartLimiter, (req: TenantScopedRequest, res: Response) => {
-  const cartId = getValidCartId(req);
-  if (!cartId) {
-    sendProblem(
-      res,
-      400,
-      "Invalid cart identifier",
-      "The X-Cart-Id header must be 16-64 URL-safe characters."
-    );
-    return;
-  }
-  const key = `${req.tenantId!}:${cartId}`;
-  res.json({ items: cartsByKey.get(key) ?? [] });
-});
+function getOptionalBearerUser(req: Request): UserRecord | null {
+  const authHeader = req.headers.authorization;
+  if (!authHeader || !authHeader.startsWith("Bearer ")) return null;
+  const verified = verifyJwt(authHeader.slice(7).trim());
+  return verified ? (usersById.get(verified.sub) ?? null) : null;
+}
 
-app.put("/api/v1/cart", cartLimiter, (req: TenantScopedRequest, res: Response) => {
-  const cartId = getValidCartId(req);
-  if (!cartId) {
-    sendProblem(
-      res,
-      400,
-      "Invalid cart identifier",
-      "The X-Cart-Id header must be 16-64 URL-safe characters."
-    );
-    return;
-  }
-
-  const body = req.body as { items?: unknown };
+function validateCartItemsBody(
+  body: { items?: unknown },
+  tenantId: string,
+  res: Response
+): CartLineDto[] | null {
   if (!body || !Array.isArray(body.items)) {
     sendValidationProblem(res, { Items: ["Items are required."] });
-    return;
+    return null;
   }
   if (body.items.length > 50) {
     sendValidationProblem(res, { Items: ["A bag can contain at most 50 lines."] });
-    return;
+    return null;
   }
 
   const seen = new Set<number>();
@@ -1969,7 +2466,7 @@ app.put("/api/v1/cart", cartLimiter, (req: TenantScopedRequest, res: Response) =
   for (const rawItem of body.items) {
     if (!rawItem || typeof rawItem !== "object") {
       sendValidationProblem(res, { Items: ["Each bag item must be an object."] });
-      return;
+      return null;
     }
     const productId = (rawItem as { productId?: unknown }).productId;
     const quantity = (rawItem as { quantity?: unknown }).quantity;
@@ -1985,17 +2482,16 @@ app.put("/api/v1/cart", cartLimiter, (req: TenantScopedRequest, res: Response) =
       sendValidationProblem(res, {
         Items: ["Each line must have a valid productId and quantity between 1 and 20."],
       });
-      return;
+      return null;
     }
     if (seen.has(productId)) {
       sendValidationProblem(res, { Items: ["Duplicate products are not allowed."] });
-      return;
+      return null;
     }
     seen.add(productId);
     lines.push({ productId, quantity });
   }
 
-  const tenantId = req.tenantId!;
   const availableIds = new Set(
     PRODUCTS.filter((p) => p.tenantId === tenantId && p.inStock).map((p) => p.id)
   );
@@ -2006,11 +2502,97 @@ app.put("/api/v1/cart", cartLimiter, (req: TenantScopedRequest, res: Response) =
       "Invalid cart identifier",
       "One or more bag items are unavailable in this storefront."
     );
+    return null;
+  }
+  return lines;
+}
+
+app.get("/api/v1/cart", cartLimiter, (req: TenantScopedRequest, res: Response) => {
+  const cartId = getValidCartId(req);
+  if (!cartId) {
+    sendProblem(
+      res,
+      400,
+      "Invalid cart identifier",
+      "The X-Cart-Id header must be 16-64 URL-safe characters."
+    );
+    return;
+  }
+  const tenantId = req.tenantId!;
+  const user = getOptionalBearerUser(req);
+  if (user) {
+    const userItems = userCartsByKey.get(`${tenantId}:${user.id}`);
+    if (userItems && userItems.length > 0) {
+      res.json({ items: userItems });
+      return;
+    }
+  }
+  const key = `${tenantId}:${cartId}`;
+  res.json({ items: cartsByKey.get(key) ?? [] });
+});
+
+app.put("/api/v1/cart", cartLimiter, (req: TenantScopedRequest, res: Response) => {
+  const cartId = getValidCartId(req);
+  if (!cartId) {
+    sendProblem(
+      res,
+      400,
+      "Invalid cart identifier",
+      "The X-Cart-Id header must be 16-64 URL-safe characters."
+    );
     return;
   }
 
+  const tenantId = req.tenantId!;
+  const lines = validateCartItemsBody(req.body as { items?: unknown }, tenantId, res);
+  if (!lines) return;
+
   cartsByKey.set(`${tenantId}:${cartId}`, lines);
+  const user = getOptionalBearerUser(req);
+  if (user) {
+    userCartsByKey.set(`${tenantId}:${user.id}`, lines);
+  }
   res.json({ items: lines });
+});
+
+app.post("/api/v1/cart/merge", cartLimiter, (req: TenantScopedRequest, res: Response) => {
+  const user = requireBearerUser(req, res);
+  if (!user) return;
+  const cartId = getValidCartId(req);
+  if (!cartId) {
+    sendProblem(
+      res,
+      400,
+      "Invalid cart identifier",
+      "The X-Cart-Id header must be 16-64 URL-safe characters."
+    );
+    return;
+  }
+
+  const tenantId = req.tenantId!;
+  const rawBody = (req.body ?? {}) as { items?: unknown };
+  const guestLines = Array.isArray(rawBody.items)
+    ? validateCartItemsBody(rawBody, tenantId, res)
+    : [];
+  if (!guestLines) return;
+
+  const existingUserLines = userCartsByKey.get(`${tenantId}:${user.id}`) ?? [];
+  const mergedMap = new Map<number, number>();
+  for (const line of existingUserLines) {
+    mergedMap.set(line.productId, Math.min(20, Math.max(1, line.quantity)));
+  }
+  for (const line of guestLines) {
+    const prev = mergedMap.get(line.productId) ?? 0;
+    mergedMap.set(line.productId, Math.min(20, prev + line.quantity));
+  }
+
+  const merged = Array.from(mergedMap.entries()).map(([productId, quantity]) => ({
+    productId,
+    quantity,
+  }));
+  cartsByKey.set(`${tenantId}:${cartId}`, merged);
+  userCartsByKey.set(`${tenantId}:${user.id}`, merged);
+  res.json({ items: merged });
 });
 
 app.delete("/api/v1/cart", cartLimiter, (req: TenantScopedRequest, res: Response) => {
@@ -2024,7 +2606,12 @@ app.delete("/api/v1/cart", cartLimiter, (req: TenantScopedRequest, res: Response
     );
     return;
   }
-  cartsByKey.delete(`${req.tenantId!}:${cartId}`);
+  const tenantId = req.tenantId!;
+  cartsByKey.delete(`${tenantId}:${cartId}`);
+  const user = getOptionalBearerUser(req);
+  if (user) {
+    userCartsByKey.delete(`${tenantId}:${user.id}`);
+  }
   res.status(204).end();
 });
 
@@ -2676,6 +3263,90 @@ app.get("/api/v1/auth/loyalty", authLimiter, (req: TenantScopedRequest, res: Res
   res.json(buildLoyaltyDto(user));
 });
 
+app.post("/api/v1/auth/forgot-password", authLimiter, (req: TenantScopedRequest, res: Response) => {
+  const body = (req.body ?? {}) as Record<string, unknown>;
+  const email = typeof body.email === "string" ? body.email.trim().toLowerCase() : "";
+  if (!email || !EMAIL_PATTERN.test(email) || email.length > 256) {
+    sendValidationProblem(res, { Email: ["Please enter a valid email address."] });
+    return;
+  }
+
+  const existing = usersByEmail.get(email);
+  if (existing) {
+    const rawToken = crypto.randomBytes(24).toString("base64url");
+    passwordResetTokensByHash.set(hashToken(rawToken), {
+      userId: existing.id,
+      expiresAtMs: Date.now() + 15 * 60 * 1000,
+    });
+  }
+
+  res.json({
+    ok: true,
+    message:
+      "If an account exists for that email address, password reset instructions are on the way.",
+  });
+});
+
+app.get("/api/v1/auth/oauth/providers", authLimiter, (req: TenantScopedRequest, res: Response) => {
+  const callbackUrl = getOAuthCallbackUrl(req);
+  const providers = VALID_OAUTH_PROVIDERS.map((providerId) => {
+    const creds = getOAuthProviderCredentials(providerId);
+    const missingEnvKeys = listMissingOAuthEnvKeys(creds);
+    return {
+      id: creds.id,
+      name: creds.name,
+      configured: missingEnvKeys.length === 0,
+      missingEnvKeys,
+    };
+  });
+  res.json({ callbackUrl, providers });
+});
+
+app.get(
+  "/api/v1/auth/oauth/:provider/url",
+  authLimiter,
+  (req: TenantScopedRequest, res: Response) => {
+    const rawProvider = paramString(req.params.provider).trim().toLowerCase();
+    if (!isOAuthProvider(rawProvider)) {
+      sendProblem(
+        res,
+        400,
+        "Unsupported OAuth provider",
+        "Supported OAuth 2.0 providers are Google, Facebook, and GitHub.",
+        "https://tools.ietf.org/html/rfc9110#section-15.5.1"
+      );
+      return;
+    }
+
+    const creds = getOAuthProviderCredentials(rawProvider);
+    const missingEnvKeys = listMissingOAuthEnvKeys(creds);
+    const callbackUrl = getOAuthCallbackUrl(req);
+
+    if (missingEnvKeys.length > 0) {
+      res.status(503).type("application/problem+json").json({
+        type: "https://tools.ietf.org/html/rfc9110#section-15.6.4",
+        title: `${creds.name} sign-in is not configured`,
+        status: 503,
+        detail: `Add ${missingEnvKeys.join(" and ")} in Settings > Secrets and register ${callbackUrl} as an authorized redirect URI.`,
+        provider: creds.id,
+        missingEnvKeys,
+        callbackUrl,
+      });
+      return;
+    }
+
+    const tx = createOAuthTransaction(creds.id, req.tenantId!, callbackUrl);
+    setOAuthStateCookie(req, res, tx.nonce, tx.expiresAtMs);
+
+    const url = buildOAuthAuthorizeUrl(creds, callbackUrl, tx.state, tx.codeChallenge);
+    res.json({
+      provider: creds.id,
+      url,
+      callbackUrl,
+    });
+  }
+);
+
 // ---------------------------------------------------------------------------
 // Dynamic RBAC & Administration Routes
 // ---------------------------------------------------------------------------
@@ -2894,12 +3565,23 @@ app.patch(
     }
 
     const body = (req.body ?? {}) as Record<string, unknown>;
+    let notifiedCount = 0;
     if (body.inStock !== undefined) {
       if (typeof body.inStock !== "boolean") {
         sendValidationProblem(res, { InStock: ["Availability must be a boolean."] });
         return;
       }
+      const restocked = !product.inStock && body.inStock;
       product.inStock = body.inStock;
+      if (restocked) {
+        const prefix = `${tenantId}:${product.id}:`;
+        for (const key of [...restockAlertsByKey.keys()]) {
+          if (key.startsWith(prefix)) {
+            restockAlertsByKey.delete(key);
+            notifiedCount += 1;
+          }
+        }
+      }
     }
 
     if (body.price !== undefined) {
@@ -2935,6 +3617,7 @@ app.patch(
       imageUrl: product.imageUrl,
       description: product.description,
       inStock: product.inStock,
+      notifiedCount,
     });
   }
 );
@@ -3185,6 +3868,145 @@ app.delete(
 );
 
 // ---------------------------------------------------------------------------
+// Back-in-Stock Restock Notification Route
+// ---------------------------------------------------------------------------
+
+function maskEmail(email: string): string {
+  const [local = "", domain = ""] = email.split("@");
+  if (!domain) return email;
+  const head = local.slice(0, Math.min(2, local.length));
+  return `${head}${"*".repeat(Math.max(2, local.length - head.length))}@${domain}`;
+}
+
+function maskPhone(phone: string): string {
+  const digits = phone.replace(/\D/g, "");
+  if (digits.length <= 4) return phone;
+  return `${"*".repeat(digits.length - 4)}${digits.slice(-4)}`;
+}
+
+app.post(
+  "/api/v1/products/:productId/restock-alert",
+  authLimiter,
+  (req: TenantScopedRequest, res: Response) => {
+    const tenantId = req.tenantId!;
+    const productId = Number.parseInt(paramString(req.params.productId), 10);
+    if (!Number.isInteger(productId) || productId <= 0) {
+      sendValidationProblem(res, { ProductId: ["A valid product ID is required."] });
+      return;
+    }
+
+    const product = PRODUCTS.find((p) => p.tenantId === tenantId && p.id === productId);
+    if (!product) {
+      sendProblem(
+        res,
+        404,
+        "Product not found",
+        `No product '${productId}' exists in this storefront.`,
+        "https://tools.ietf.org/html/rfc9110#section-15.5.5"
+      );
+      return;
+    }
+
+    if (product.inStock) {
+      sendProblem(
+        res,
+        409,
+        "Already in stock",
+        `${product.name} is currently available to order right away.`,
+        "https://tools.ietf.org/html/rfc9110#section-15.5.10"
+      );
+      return;
+    }
+
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const rawChannel = body.channel === undefined ? "email" : body.channel;
+    if (rawChannel !== "email" && rawChannel !== "sms") {
+      sendValidationProblem(res, {
+        Channel: ["Select email or SMS for your restock alert."],
+      });
+      return;
+    }
+
+    const rawQty = body.quantity === undefined ? 1 : Number(body.quantity);
+    if (!Number.isInteger(rawQty) || rawQty < 1 || rawQty > 10) {
+      sendValidationProblem(res, {
+        Quantity: ["Requested quantity must be between 1 and 10."],
+      });
+      return;
+    }
+
+    let contact = "";
+    let maskedContact = "";
+
+    if (rawChannel === "email") {
+      const email = typeof body.email === "string" ? body.email.trim().toLowerCase() : "";
+      if (!email || email.length > 256 || !EMAIL_PATTERN.test(email)) {
+        sendValidationProblem(res, {
+          Email: ["Please enter a valid email address."],
+        });
+        return;
+      }
+      contact = email;
+      maskedContact = maskEmail(email);
+    } else {
+      const phone = typeof body.phone === "string" ? stripControlChars(body.phone).trim() : "";
+      const digits = phone.replace(/\D/g, "");
+      if (digits.length < 10 || digits.length > 15 || phone.length > 32) {
+        sendValidationProblem(res, {
+          Phone: ["Enter a valid 10+ digit mobile number."],
+        });
+        return;
+      }
+      contact = digits;
+      maskedContact = maskPhone(digits);
+    }
+
+    let authenticatedUserId: string | null = null;
+    const authHeader = req.headers.authorization;
+    if (authHeader && authHeader.startsWith("Bearer ")) {
+      const verified = verifyJwt(authHeader.slice(7).trim());
+      if (verified && usersById.has(verified.sub)) {
+        authenticatedUserId = verified.sub;
+      }
+    }
+
+    const key = `${tenantId}:${product.id}:${rawChannel}:${contact}`;
+    const existing = restockAlertsByKey.get(key);
+    const nowIso = new Date().toISOString();
+    const record: RestockAlertRecord = existing
+      ? { ...existing, quantity: rawQty, userId: authenticatedUserId ?? existing.userId }
+      : {
+          id: `ra_${crypto.randomUUID().replace(/-/g, "").slice(0, 16)}`,
+          tenantId,
+          productId: product.id,
+          userId: authenticatedUserId,
+          channel: rawChannel,
+          contact,
+          maskedContact,
+          quantity: rawQty,
+          createdAtUtc: nowIso,
+        };
+    restockAlertsByKey.set(key, record);
+
+    const skuPrefix = tenantId === "zipgrip-chattogram" ? "CTG" : "DHK";
+    const sku = `ZG-${skuPrefix}-${String(product.id).padStart(4, "0")}`;
+
+    res.status(existing ? 200 : 201).json({
+      id: record.id,
+      productId: product.id,
+      productName: product.name,
+      sku,
+      channel: record.channel,
+      maskedContact: record.maskedContact,
+      quantity: record.quantity,
+      estimatedRestockWindow: "Estimated restock within 3–5 business days",
+      message: `We'll send an instant ${record.channel === "email" ? "email" : "SMS"} to ${record.maskedContact} when ${product.name} is back.`,
+      createdAtUtc: record.createdAtUtc,
+    });
+  }
+);
+
+// ---------------------------------------------------------------------------
 // ZipGrip Circle Newsletter Subscription
 // ---------------------------------------------------------------------------
 
@@ -3269,6 +4091,9 @@ interface RagSource {
 interface RagChunk extends RagSource {
   text: string;
   tokens: string[];
+  heading?: string;
+  guideTitle?: string;
+  fullBody?: string;
   price?: number;
   categoryId?: string;
   ratingAvg?: number;
@@ -3721,6 +4546,9 @@ function buildTenantRagIndex(
         type: "manual",
         manualId: manual.id,
         title: `${section.heading} (${manual.title})`,
+        heading: section.heading,
+        guideTitle: manual.title,
+        fullBody: section.body,
         snippet: section.body.length > 145 ? `${section.body.slice(0, 142).trim()}…` : section.body,
         text,
         tokens: tokenizeRag(text),
@@ -3783,6 +4611,9 @@ function buildTenantRagIndex(
       id: doc.id,
       type: "policy",
       title: doc.title,
+      heading: doc.title,
+      guideTitle: "Store Policy",
+      fullBody: doc.snippet,
       snippet: doc.snippet,
       text: doc.text,
       tokens: tokenizeRag(doc.text),
@@ -3798,11 +4629,15 @@ function buildTenantRagIndex(
     const order = ordersByNumber.get(code);
     if (order && order.tenantId === tenant.id) {
       const itemsText = order.items.map((i) => `${i.quantity}x ${i.name}`).join(", ");
+      const orderSummary = `${order.status} · ${order.estimatedWindow} · ${order.deliveryArea} · Courier: ${order.courierName}`;
       const text = `Live order ${order.orderNumber} status ${order.status} area ${order.deliveryArea} courier ${order.courierName} ETA ${order.estimatedWindow} items ${itemsText} total ${tenant.currencySymbol}${order.total}`;
       chunks.push({
         id: `order-${order.orderNumber}`,
         type: "order",
         title: `Order ${order.orderNumber}`,
+        heading: `Order ${order.orderNumber}`,
+        guideTitle: "Live Order Status",
+        fullBody: orderSummary,
         snippet: `${order.status} · ${order.estimatedWindow} · ${order.deliveryArea}`,
         text,
         tokens: tokenizeRag(text),
@@ -4117,10 +4952,105 @@ app.post("/api/v1/concierge/chat", conciergeLimiter, async (req: TenantScopedReq
       categoryId: product.categoryId,
     }));
 
+  const cleanWordsTrim = (text: string, maxLen: number): string => {
+    const clean = text.replace(/\s+/g, " ").trim();
+    if (clean.length <= maxLen) return clean;
+    const sliced = clean.slice(0, maxLen);
+    const lastBoundary = Math.max(sliced.lastIndexOf(". "), sliced.lastIndexOf("; "), sliced.lastIndexOf(" "));
+    return `${(lastBoundary > 40 ? sliced.slice(0, lastBoundary) : sliced).replace(/[.,;:–-]+$/, "").trim()}…`;
+  };
+
+  const distillCorePoint = (body: string, query: string, maxLen = 118): string => {
+    const sentences = body
+      .split(/(?<=[.!?])\s+(?=[A-Z0-9])/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (sentences.length === 0) return cleanWordsTrim(body, maxLen);
+    const qTokens = tokenizeRag(query);
+    let best = sentences[0]!;
+    let bestScore = -1;
+    for (const s of sentences) {
+      const lower = s.toLowerCase();
+      const hits = qTokens.reduce((acc, tok) => (lower.includes(tok) ? acc + 1 : acc), 0);
+      if (hits > bestScore) {
+        bestScore = hits;
+        best = s;
+      }
+    }
+    if (best.length <= maxLen) return best;
+    return cleanWordsTrim(best, maxLen);
+  };
+
   const topHit = topChunks[0];
+  const guideHits = topChunks
+    .filter((c) => c.type === "manual" || c.type === "policy" || c.type === "order")
+    .slice(0, 3);
+
+  const matchedManual =
+    topHit?.manualId ? CATALOG_MANUALS.find((m) => m.id === topHit.manualId) : undefined;
+  const relatedStockProducts = matchedManual
+    ? tenantProducts.filter((p) => matchedManual.relatedSlugs.includes(p.slug) && p.inStock)
+    : [];
+
+  let analyzedSummary: string | undefined;
+  let groundedHighlights: Array<{ heading: string; guideTitle?: string; body: string }> = [];
+
+  if (topHit?.type === "order") {
+    analyzedSummary = `${topHit.title}: ${topHit.fullBody || topHit.snippet}.`;
+    groundedHighlights = [
+      {
+        heading: topHit.heading || topHit.title,
+        guideTitle: "Live Order Status",
+        body: topHit.fullBody || topHit.snippet,
+      },
+    ];
+  } else if (topHit?.type === "manual" && matchedManual) {
+    const minRelPrice =
+      relatedStockProducts.length > 0
+        ? Math.min(...relatedStockProducts.map((p) => p.price))
+        : null;
+    const stockNote =
+      relatedStockProducts.length > 0 && minRelPrice !== null
+        ? ` Covers ${relatedStockProducts.length} in-stock catalog item${relatedStockProducts.length === 1 ? "" : "s"} from ${tenant.currencySymbol}${minRelPrice}.`
+        : "";
+    analyzedSummary = `${matchedManual.summary}${stockNote}`;
+
+    const manualChunks = guideHits.filter((c) => c.manualId === matchedManual.id);
+    const chosenChunks = manualChunks.length > 0 ? manualChunks : guideHits;
+    groundedHighlights = chosenChunks.slice(0, 3).map((chunk) => ({
+      heading: chunk.heading || chunk.title,
+      guideTitle: matchedManual.title,
+      body: distillCorePoint(chunk.fullBody || chunk.snippet, sanitizedMessage, 118),
+    }));
+  } else if (guideHits.length > 0) {
+    const firstGuide = guideHits[0]!;
+    analyzedSummary = `${firstGuide.title}: ${cleanWordsTrim(firstGuide.fullBody || firstGuide.snippet, 155)}`;
+    groundedHighlights = guideHits.slice(0, 2).map((chunk) => ({
+      heading: chunk.heading || chunk.title,
+      guideTitle: chunk.guideTitle || "Store Guide",
+      body: distillCorePoint(chunk.fullBody || chunk.snippet, sanitizedMessage, 118),
+    }));
+  } else if (ragRecommendedProducts.length > 0) {
+    const prices = ragRecommendedProducts.map((p) => p.price);
+    const minP = Math.min(...prices);
+    const maxP = Math.max(...prices);
+    const priceSpan =
+      minP === maxP
+        ? `${tenant.currencySymbol}${minP}`
+        : `${tenant.currencySymbol}${minP}–${tenant.currencySymbol}${maxP}`;
+    const inStockMatches = topProducts.filter((c) => (c.stockQty ?? 0) > 0);
+    const lowStockMatches = topProducts.filter((c) => (c.stockQty ?? 99) > 0 && (c.stockQty ?? 99) <= 6);
+    analyzedSummary = `Found ${ragRecommendedProducts.length} matching in-stock pick${ragRecommendedProducts.length === 1 ? "" : "s"} (${priceSpan}) ready for same-day ${tenant.regionLabel} dispatch (${tenant.currencySymbol}${tenant.deliveryFees.insideMetro})${lowStockMatches.length > 0 ? ` — ${lowStockMatches.length} low in stock` : inStockMatches.length > 0 ? " — all verified available" : ""}.`;
+    groundedHighlights = topProducts.slice(0, 3).map((c) => ({
+      heading: c.title.replace(/\s*\(.*\)$/, ""),
+      guideTitle: `${tenant.name} Inventory`,
+      body: c.snippet,
+    }));
+  }
+
   const groundedExcerpt =
     topHit && (topHit.type === "manual" || topHit.type === "policy" || topHit.type === "order")
-      ? `${topHit.title}: ${topHit.snippet}`
+      ? `${topHit.title}: ${distillCorePoint(topHit.fullBody || topHit.snippet, sanitizedMessage, 135)}`
       : undefined;
 
   const ragFallbackPayload = {
@@ -4128,7 +5058,9 @@ app.post("/api/v1/concierge/chat", conciergeLimiter, async (req: TenantScopedReq
     sources,
     action: inferredAction,
     suggestedPrompts: buildSuggestedPrompts(sanitizedMessage, inferredAction),
+    ...(analyzedSummary ? { summary: analyzedSummary } : {}),
     ...(groundedExcerpt ? { excerpt: groundedExcerpt } : {}),
+    ...(groundedHighlights.length > 0 ? { highlights: groundedHighlights } : {}),
   };
 
   const ai = getGeminiClient();
@@ -4416,6 +5348,89 @@ app.post("/api/v1/concierge/chat", conciergeLimiter, async (req: TenantScopedReq
     });
   }
 });
+
+async function handleOAuthCallback(req: Request, res: Response): Promise<void> {
+  const cookies = parseCookies(req);
+  const nonceCookie = cookies[OAUTH_STATE_COOKIE_NAME];
+  clearOAuthStateCookie(req, res);
+
+  const errorParam = typeof req.query.error === "string" ? req.query.error.trim() : "";
+  const errorDesc =
+    typeof req.query.error_description === "string" ? req.query.error_description.trim() : "";
+  const stateParam = typeof req.query.state === "string" ? req.query.state.trim() : "";
+  const codeParam = typeof req.query.code === "string" ? req.query.code.trim() : "";
+
+  if (errorParam) {
+    res.status(400).type("html").send(
+      renderOAuthCallbackHtml({
+        ok: false,
+        message: errorDesc || `Sign-in was canceled (${errorParam}).`,
+      })
+    );
+    return;
+  }
+
+  if (!stateParam || !codeParam) {
+    res.status(400).type("html").send(
+      renderOAuthCallbackHtml({
+        ok: false,
+        message: "Missing OAuth authorization code or state parameter. Please try signing in again.",
+      })
+    );
+    return;
+  }
+
+  const pending = consumeOAuthTransaction(stateParam, nonceCookie);
+  if (!pending) {
+    res.status(400).type("html").send(
+      renderOAuthCallbackHtml({
+        ok: false,
+        message: "Your sign-in session expired or failed security verification. Please try again.",
+      })
+    );
+    return;
+  }
+
+  const creds = getOAuthProviderCredentials(pending.provider);
+  if (listMissingOAuthEnvKeys(creds).length > 0) {
+    res.status(500).type("html").send(
+      renderOAuthCallbackHtml({
+        ok: false,
+        provider: pending.provider,
+        message: `${creds.name} credentials are missing on the server.`,
+      })
+    );
+    return;
+  }
+
+  try {
+    const profile = await exchangeOAuthCodeForProfile(creds, codeParam, pending);
+    const user = findOrCreateOAuthUser(pending.provider, profile);
+    issueSession(user, pending.tenantId, req, res);
+    res.status(200).type("html").send(
+      renderOAuthCallbackHtml({
+        ok: true,
+        provider: pending.provider,
+        message: `Signed in as ${user.fullName}. Returning to ZipGrip…`,
+      })
+    );
+  } catch (err) {
+    const message =
+      err instanceof Error && err.message
+        ? err.message
+        : `Unable to complete ${creds.name} sign-in. Please try again.`;
+    res.status(400).type("html").send(
+      renderOAuthCallbackHtml({
+        ok: false,
+        provider: pending.provider,
+        message,
+      })
+    );
+  }
+}
+
+app.get("/auth/callback", authLimiter, handleOAuthCallback);
+app.get("/auth/callback/", authLimiter, handleOAuthCallback);
 
 // Unknown API routes return structured 404 JSON rather than SPA index.html
 app.use("/api", (_req, res) => {

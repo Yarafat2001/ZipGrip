@@ -10,6 +10,7 @@ import { useAuth } from "@/features/auth/AuthContext";
 import { useCart } from "@/features/checkout/CartContext";
 import { useOrderTracking } from "@/features/orders/OrderTrackingContext";
 import { cn, formatMoney } from "@/lib/utils";
+import { resolveProductImageUrl } from "@/lib/mediaAssets";
 
 interface QuickReorderItem {
   productId: number;
@@ -96,7 +97,10 @@ export function QuickReorderSection({
           map.set(item.productId, {
             productId: item.productId,
             name: catalogProduct?.name ?? item.name,
-            imageUrl: catalogProduct?.imageUrl ?? item.imageUrl,
+            imageUrl: resolveProductImageUrl({
+              slug: catalogProduct?.slug,
+              imageUrl: catalogProduct?.imageUrl ?? item.imageUrl,
+            }),
             unitPrice,
             orderCount: 1,
             totalUnits: item.quantity,
@@ -290,6 +294,7 @@ export function QuickReorderSection({
                       height={44}
                       loading="lazy"
                       decoding="async"
+                      referrerPolicy="no-referrer"
                       className="h-full w-full object-cover"
                     />
                   </Link>
@@ -398,10 +403,11 @@ export function QuickReorderSection({
                         height={270}
                         loading="lazy"
                         decoding="async"
+                        referrerPolicy="no-referrer"
                         className="h-full w-full object-cover transition-transform duration-500 ease-out group-hover:scale-[1.03]"
                       />
                       {item.orderCount > 1 && (
-                        <span className="badge-gold-luminous absolute left-2.5 top-2.5 px-2 py-0.5 text-[10px] font-bold uppercase tracking-[0.08em] text-navy-deep">
+                        <span className="absolute left-2.5 top-2.5 bg-navy px-2.5 py-0.5 text-[10px] font-semibold uppercase tracking-[0.08em] text-[#fdfbf7]">
                           Ordered {item.orderCount}×
                         </span>
                       )}
@@ -510,12 +516,16 @@ export function QuickReorderSection({
                               className="h-14 w-14 shrink-0 overflow-hidden border border-line bg-cream"
                             >
                               <img
-                                src={catalogProduct?.imageUrl ?? item.imageUrl}
+                                src={resolveProductImageUrl({
+                                  slug: catalogProduct?.slug,
+                                  imageUrl: catalogProduct?.imageUrl ?? item.imageUrl,
+                                })}
                                 alt={item.name}
                                 width={56}
                                 height={56}
                                 loading="lazy"
                                 decoding="async"
+                                referrerPolicy="no-referrer"
                                 className="h-full w-full object-cover"
                               />
                             </Link>

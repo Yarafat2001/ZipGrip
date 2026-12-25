@@ -29,7 +29,7 @@ function getInitials(name: string): string {
  * past order history, active price-drop alerts, and ZipGrip Circle VIP rewards.
  */
 export function AccountDashboardPage() {
-  const { user, setAuthModalOpen, getAccessToken, signOut } = useAuth();
+  const { user, getAccessToken, signOut } = useAuth();
   const { tenantId, tenant } = useTenant();
   const { openTracker } = useOrderTracking();
   const { showToast } = useCart();
@@ -72,13 +72,10 @@ export function AccountDashboardPage() {
           Sign in to reorder favorite pieces in one tap, track recent parcels, manage price-drop alerts, and view your ZipGrip Circle rewards.
         </p>
         <div className="mt-7 flex flex-wrap items-center justify-center gap-3">
-          <Button
-            type="button"
-            variant="gold"
-            onClick={() => setAuthModalOpen(true)}
-            data-testid="dashboard-signin-btn"
-          >
-            Sign in to dashboard
+          <Button asChild variant="primary" data-testid="dashboard-signin-btn">
+            <Link to="/login" state={{ from: "/account" }}>
+              Sign in to dashboard
+            </Link>
           </Button>
           <Button asChild variant="outline">
             <Link to="/shop">

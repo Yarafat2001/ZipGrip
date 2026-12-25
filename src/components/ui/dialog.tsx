@@ -13,7 +13,10 @@ export const DialogOverlay = React.forwardRef<
 >(({ className, ...props }, ref) => (
   <DialogPrimitive.Overlay
     ref={ref}
-    className={cn("fixed inset-0 z-50 bg-ink/55 backdrop-blur-[2px]", className)}
+    className={cn(
+      "dialog-overlay-motion fixed inset-0 z-50 bg-overlay/55 backdrop-blur-sm data-[state=closed]:pointer-events-none",
+      className
+    )}
     {...props}
   />
 ));
@@ -22,24 +25,25 @@ DialogOverlay.displayName = DialogPrimitive.Overlay.displayName;
 interface DialogContentProps
   extends React.ComponentPropsWithoutRef<typeof DialogPrimitive.Content> {
   side?: "center" | "right" | "left";
+  overlayClassName?: string;
 }
 
 export const DialogContent = React.forwardRef<
   React.ElementRef<typeof DialogPrimitive.Content>,
   DialogContentProps
->(({ className, children, side = "center", ...props }, ref) => (
+>(({ className, overlayClassName, children, side = "center", ...props }, ref) => (
   <DialogPrimitive.Portal>
-    <DialogOverlay />
+    <DialogOverlay className={overlayClassName} />
     <DialogPrimitive.Content
       ref={ref}
       className={cn(
-        "fixed z-50 bg-paper text-ink shadow-2xl focus:outline-none",
+        "fixed z-50 bg-paper text-ink shadow-2xl focus:outline-none data-[state=closed]:pointer-events-none",
         side === "center" &&
-          "left-1/2 top-1/2 w-[calc(100%-2rem)] max-w-md -translate-x-1/2 -translate-y-1/2 rounded-lg border border-line p-6",
+          "dialog-modal-motion left-1/2 top-1/2 w-[calc(100%-2rem)] max-w-md -translate-x-1/2 -translate-y-1/2 rounded-lg border border-line p-6",
         side === "right" &&
-          "inset-y-0 right-0 flex h-full w-full max-w-md flex-col border-l border-line",
+          "dialog-drawer-right-motion inset-y-0 right-0 flex h-full w-full max-w-md flex-col border-l border-line",
         side === "left" &&
-          "inset-y-0 left-0 flex h-full w-80 max-w-[85vw] flex-col border-r border-line",
+          "dialog-drawer-left-motion inset-y-0 left-0 flex h-full w-80 max-w-[85vw] flex-col border-r border-line",
         className
       )}
       {...props}
@@ -47,7 +51,7 @@ export const DialogContent = React.forwardRef<
       {children}
       <DialogPrimitive.Close
         aria-label="Close dialog"
-        className="absolute right-3 top-3 inline-flex h-11 w-11 items-center justify-center rounded-full text-muted transition-colors hover:bg-cream hover:text-ink focus-visible:outline-2 focus-visible:outline-navy"
+        className="absolute right-3 top-3 z-20 inline-flex h-10 w-10 items-center justify-center rounded-full border border-line-strong/70 bg-surface/90 text-secondary shadow-xs backdrop-blur-xs transition-colors hover:bg-cream hover:text-ink focus-visible:outline-2 focus-visible:outline-navy"
       >
         <X className="h-4 w-4" aria-hidden="true" />
       </DialogPrimitive.Close>

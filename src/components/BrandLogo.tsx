@@ -2,15 +2,19 @@ import { cn } from "@/lib/utils";
 
 interface BrandLogoProps {
   tone?: "light" | "dark";
+  compactMobile?: boolean;
   className?: string;
 }
 
-export function BrandLogo({ tone = "light", className }: BrandLogoProps) {
+export function BrandLogo({ tone = "light", compactMobile = false, className }: BrandLogoProps) {
   return (
     <span className={cn("inline-flex items-center gap-1.5 leading-none select-none sm:gap-2", className)}>
       <svg
         viewBox="0 0 64 64"
-        className="h-6 w-6 shrink-0 sm:h-7 sm:w-7"
+        className={cn(
+          "shrink-0",
+          compactMobile ? "h-5 w-5 sm:h-7 sm:w-7" : "h-6 w-6 sm:h-7 sm:w-7"
+        )}
         aria-hidden="true"
         focusable="false"
       >
@@ -23,12 +27,19 @@ export function BrandLogo({ tone = "light", className }: BrandLogoProps) {
       </svg>
       <span
         className={cn(
-          "text-[14px] font-bold tracking-[0.06em] whitespace-nowrap sm:text-[15.5px]",
+          "font-bold tracking-[0.06em] whitespace-nowrap",
+          compactMobile ? "text-[13px] min-[410px]:text-[14px] sm:text-[15.5px]" : "text-[14px] sm:text-[15.5px]",
           tone === "dark" ? "text-surface" : "text-ink"
         )}
       >
         ZIPGRIP
-        <span className={cn("font-semibold tracking-[0.05em]", tone === "dark" ? "text-gold-soft" : "text-navy")}>
+        <span
+          className={cn(
+            "font-semibold tracking-[0.05em]",
+            compactMobile && "hidden min-[410px]:inline",
+            tone === "dark" ? "text-gold-soft" : "text-navy"
+          )}
+        >
           .DELIVERY
         </span>
       </span>

@@ -195,12 +195,14 @@ export async function updateAdminOrderStatus(
   return (await res.json()) as OrderTrackingDto;
 }
 
+export type AdminProductUpdateResult = Product & { notifiedCount?: number };
+
 export async function updateAdminProduct(
   tenantId: string,
   accessToken: string,
   productId: number,
   patch: { inStock?: boolean; price?: number; tag?: string }
-): Promise<Product> {
+): Promise<AdminProductUpdateResult> {
   const res = await fetch(`${API_BASE_URL}/api/v1/admin/products/${productId}`, {
     method: "PATCH",
     credentials: "include",
@@ -208,7 +210,7 @@ export async function updateAdminProduct(
     body: JSON.stringify(patch),
   });
   if (!res.ok) throw await parseError(res, "Unable to update product");
-  return (await res.json()) as Product;
+  return (await res.json()) as AdminProductUpdateResult;
 }
 
 export async function fetchAdminUsers(

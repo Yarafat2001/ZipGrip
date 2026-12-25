@@ -116,9 +116,14 @@ export async function fetchBundles(tenantId: string): Promise<BundleDto[]> {
 // Cart
 // ---------------------------------------------------------------------------
 
-export async function fetchCart(tenantId: string, cartId: string): Promise<CartLineDto[]> {
+export async function fetchCart(
+  tenantId: string,
+  cartId: string,
+  accessToken?: string | null
+): Promise<CartLineDto[]> {
   const res = await api.GET("/api/v1/cart", {
     params: { header: cartHeaders(tenantId, cartId) },
+    headers: accessToken ? { Authorization: `Bearer ${accessToken}` } : undefined,
   });
   return unwrap(res, "Unable to load your bag").items;
 }
@@ -126,18 +131,63 @@ export async function fetchCart(tenantId: string, cartId: string): Promise<CartL
 export async function replaceCart(
   tenantId: string,
   cartId: string,
-  items: CartLineDto[]
+  items: CartLineDto[],
+  accessToken?: string | null
 ): Promise<CartLineDto[]> {
   const res = await api.PUT("/api/v1/cart", {
     params: { header: cartHeaders(tenantId, cartId) },
+    headers: accessToken ? { Authorization: `Bearer ${accessToken}` } : undefined,
     body: { items },
   });
   return unwrap(res, "Unable to save your bag").items;
 }
 
-export async function clearServerCart(tenantId: string, cartId: string): Promise<void> {
+export async function mergeCart(
+  tenantId: string,
+  cartId: string,
+  accessToken: string,
+  items: CartLineDto[]
+): Promise<CartLineDto[]> {
+  const response = await fetch(`${API_BASE_URL}/api/v1/cart/merge`, {
+    method: "POST",
+    credentials: "include",
+    headers: {
+      "X-Tenant-Id": tenantId,
+      "X-Cart-Id": cartId,
+      Authorization: `Bearer ${accessToken}`,
+      "Content-Type": "application/json",
+      Accept: "application/json",
+    },
+    body: JSON.stringify({ items }),
+  });
+
+  if (!response.ok) {
+    let problem: ProblemDetails = {
+      title: "Unable to merge your bag",
+      status: response.status,
+      detail: response.statusText || "Unable to merge your bag",
+    };
+    try {
+      const parsed = (await response.json()) as ProblemDetails;
+      if (parsed && typeof parsed === "object") problem = parsed;
+    } catch {
+      // ignore parse failure
+    }
+    throw new ApiProblemError(problem, response.status);
+  }
+
+  const data = (await response.json()) as { items?: CartLineDto[] };
+  return Array.isArray(data.items) ? data.items : [];
+}
+
+export async function clearServerCart(
+  tenantId: string,
+  cartId: string,
+  accessToken?: string | null
+): Promise<void> {
   const res = await api.DELETE("/api/v1/cart", {
     params: { header: cartHeaders(tenantId, cartId) },
+    headers: accessToken ? { Authorization: `Bearer ${accessToken}` } : undefined,
   });
   if (res.response.status !== 204 && res.error !== undefined) {
     throw new ApiProblemError(toProblem(res.error, res.response, "Unable to clear your bag"), res.response.status);
@@ -182,6 +232,39 @@ export async function loginUser(tenantId: string, payload: LoginRequest): Promis
     body: payload,
   });
   return unwrap(res, "Authentication failed");
+}
+
+export async function forgotPassword(
+  tenantId: string,
+  email: string
+): Promise<{ ok: boolean; message: string }> {
+  const response = await fetch(`${API_BASE_URL}/api/v1/auth/forgot-password`, {
+    method: "POST",
+    credentials: "include",
+    headers: {
+      "X-Tenant-Id": tenantId,
+      "Content-Type": "application/json",
+      Accept: "application/json",
+    },
+    body: JSON.stringify({ email }),
+  });
+
+  if (!response.ok) {
+    let problem: ProblemDetails = {
+      title: "Unable to send reset instructions",
+      status: response.status,
+      detail: response.statusText || "Unable to send reset instructions",
+    };
+    try {
+      const parsed = (await response.json()) as ProblemDetails;
+      if (parsed && typeof parsed === "object") problem = parsed;
+    } catch {
+      // ignore parse failure
+    }
+    throw new ApiProblemError(problem, response.status);
+  }
+
+  return (await response.json()) as { ok: boolean; message: string };
 }
 
 // React StrictMode double-invokes mount effects in dev, and a refresh token may only be rotated

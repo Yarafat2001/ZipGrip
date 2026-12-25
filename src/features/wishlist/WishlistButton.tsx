@@ -57,16 +57,19 @@ export function WishlistButton({
       onClick={() => toggleItem(productId)}
       aria-label={ariaLabel}
       aria-pressed={saved}
+      title={saved ? "Saved in wishlist" : "Quick add to wishlist"}
       data-testid={`wishlist-toggle-${productId}`}
       className={cn(
-        "inline-flex h-11 w-11 items-center justify-center rounded-lg border border-line bg-surface/95 text-secondary transition-colors hover:bg-cream hover:text-ink focus-visible:outline-2 focus-visible:outline-navy sm:h-9 sm:w-9",
-        saved && "border-navy/30 text-navy",
+        "inline-flex h-10 w-10 items-center justify-center rounded-full border backdrop-blur-md transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] hover:scale-105 active:scale-95 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-navy sm:h-9 sm:w-9",
+        saved
+          ? "border-[#d4ab00] bg-[#f0c400] text-[#0e172a] shadow-[0_6px_18px_rgba(217,176,0,0.3)]"
+          : "border-line-strong/80 bg-surface/92 text-ink shadow-[0_6px_16px_rgba(14,24,40,0.12)] hover:border-[#d4ab00] hover:bg-[#f0c400] hover:text-[#0e172a]",
         className
       )}
     >
       <Heart
-        className={cn("h-4 w-4", saved && "fill-navy text-navy")}
-        strokeWidth={1.5}
+        className={cn("h-4 w-4 transition-transform duration-200", saved && "fill-[#0e172a] scale-105")}
+        strokeWidth={1.75}
         aria-hidden="true"
       />
     </button>

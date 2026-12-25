@@ -227,7 +227,7 @@ export function BarcodeScannerModal({
             ) : (
               <Button
                 type="button"
-                variant="gold"
+                variant="primary"
                 size="sm"
                 onClick={() => void startCamera()}
                 disabled={!detectorSupported}

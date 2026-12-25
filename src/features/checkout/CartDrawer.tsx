@@ -14,6 +14,7 @@ import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/compone
 import { Button } from "@/components/ui/button";
 import { CATEGORIES } from "@/lib/api/catalogMeta";
 import { formatMoney } from "@/lib/utils";
+import { resolveProductImageUrl } from "@/lib/mediaAssets";
 import { useTenant } from "@/features/tenant/TenantContext";
 import { useWishlist } from "@/features/wishlist/WishlistContext";
 import { useCart } from "./CartContext";
@@ -68,7 +69,8 @@ export function CartDrawer() {
     <Dialog open={drawerOpen} onOpenChange={setDrawerOpen}>
       <DialogContent
         side="right"
-        className="flex max-w-[440px] flex-col bg-paper p-0 shadow-[0_24px_80px_rgba(14,24,40,0.22)]"
+        overlayClassName="bg-overlay/58 backdrop-blur-md"
+        className="flex max-w-[440px] flex-col bg-paper/96 p-0 shadow-[-18px_0_72px_rgba(8,14,28,0.28)] backdrop-blur-xl"
         data-testid="cart-drawer"
       >
         {/* Header */}
@@ -226,11 +228,12 @@ export function CartDrawer() {
                         className="relative h-[84px] w-[84px] shrink-0 overflow-hidden rounded-lg border border-line bg-cream focus-visible:outline-2 focus-visible:outline-navy"
                       >
                         <img
-                          src={product.imageUrl}
+                          src={resolveProductImageUrl(product)}
                           alt={product.name}
                           width={84}
                           height={84}
                           decoding="async"
+                          referrerPolicy="no-referrer"
                           className="h-full w-full object-cover transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] group-hover:scale-105"
                         />
                       </Link>

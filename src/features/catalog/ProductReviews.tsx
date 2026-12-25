@@ -440,7 +440,7 @@ export function ProductReviews({
                 <div className="mt-5 flex flex-wrap items-center gap-3">
                   <Button
                     type="submit"
-                    variant="gold"
+                    variant="primary"
                     size="lg"
                     disabled={submitMutation.isPending}
                     data-testid="review-submit-btn"
@@ -482,7 +482,7 @@ export function ProductReviews({
                   </Button>
                 ) : (
                   <Button
-                    variant="gold"
+                    variant="primary"
                     size="sm"
                     className="mt-4"
                     onClick={() => setFormOpen(true)}

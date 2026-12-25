@@ -12,6 +12,7 @@ import { logoutUser, refreshSession, type AuthSessionDto } from "@/lib/api/clien
 import type { Permission, UserRole } from "@/lib/api/admin";
 import { ApiProblemError } from "@/lib/api/problemDetails";
 import { useTenant } from "@/features/tenant/TenantContext";
+import { useNotifications } from "@/features/notifications/NotificationContext";
 
 const AUTH_PROFILE_KEY = "zipgrip_auth_session";
 
@@ -44,8 +45,7 @@ export interface AuthProfile {
 
 interface AuthContextValue {
   user: AuthProfile | null;
-  authModalOpen: boolean;
-  setAuthModalOpen: (open: boolean) => void;
+  sessionVersion: number;
   profileModalOpen: boolean;
   setProfileModalOpen: (open: boolean) => void;
   getAccessToken: () => string | null;
@@ -93,8 +93,9 @@ function persistProfile(profile: AuthProfile | null): void {
 
 export function AuthProvider({ children }: { children: ReactNode }) {
   const { tenantId } = useTenant();
+  const { notify } = useNotifications();
   const [user, setUser] = useState<AuthProfile | null>(readProfile);
-  const [authModalOpen, setAuthModalOpen] = useState(false);
+  const [sessionVersion, setSessionVersion] = useState(0);
   const [profileModalOpen, setProfileModalOpen] = useState(false);
   const accessTokenRef = useRef<string | null>(null);
   const versionRef = useRef(0);
@@ -120,6 +121,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     };
     setUser(profile);
     persistProfile(profile);
+    setSessionVersion((v) => v + 1);
   }, []);
 
   const clearLocalSession = useCallback(() => {
@@ -128,6 +130,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setUser(null);
     setProfileModalOpen(false);
     persistProfile(null);
+    setSessionVersion((v) => v + 1);
   }, []);
 
   const setSession = useCallback(
@@ -167,14 +170,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const signOut = useCallback(() => {
     versionRef.current += 1;
     clearLocalSession();
+    notify({ title: "Account", message: "You have signed out cleanly.", tone: "info" });
     void logoutUser(tenantId).catch(() => undefined);
-  }, [tenantId, clearLocalSession]);
+  }, [tenantId, clearLocalSession, notify]);
 
   const value = useMemo<AuthContextValue>(
     () => ({
       user,
-      authModalOpen,
-      setAuthModalOpen,
+      sessionVersion,
       profileModalOpen,
       setProfileModalOpen,
       getAccessToken,
@@ -182,7 +185,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setSession,
       signOut,
     }),
-    [user, authModalOpen, profileModalOpen, getAccessToken, hasPermission, setSession, signOut]
+    [
+      user,
+      sessionVersion,
+      profileModalOpen,
+      getAccessToken,
+      hasPermission,
+      setSession,
+      signOut,
+    ]
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

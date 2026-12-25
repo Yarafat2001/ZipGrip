@@ -1,4 +1,5 @@
 import { useEffect, useState, type FormEvent } from "react";
+import { Link, useLocation } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Bell, BellRing, Check, Crown, Mail, MessageSquare, Sparkles, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -48,7 +49,8 @@ export function PriceAlertCard({
   currentPrice,
 }: PriceAlertCardProps) {
   const { tenantId, tenant } = useTenant();
-  const { user, getAccessToken, setAuthModalOpen } = useAuth();
+  const location = useLocation();
+  const { user, getAccessToken } = useAuth();
   const { showToast } = useCart();
   const queryClient = useQueryClient();
 
@@ -159,7 +161,7 @@ export function PriceAlertCard({
   if (!user) {
     return (
       <div
-        className="mt-6 border border-line bg-[#fffdf7] p-5"
+        className="mt-6 rounded-xl border border-line bg-surface p-5"
         data-testid="price-alert-vip-gate"
       >
         <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
@@ -183,15 +185,16 @@ export function PriceAlertCard({
             </div>
           </div>
           <Button
-            type="button"
+            asChild
             variant="secondary"
             size="sm"
             className="shrink-0"
             data-testid="price-alert-signin-btn"
-            onClick={() => setAuthModalOpen(true)}
           >
-            <Bell className="h-3.5 w-3.5" strokeWidth={1.6} aria-hidden="true" />
-            Sign in for alerts
+            <Link to="/login" state={{ from: location.pathname }}>
+              <Bell className="h-3.5 w-3.5" strokeWidth={1.6} aria-hidden="true" />
+              Sign in for alerts
+            </Link>
           </Button>
         </div>
       </div>
@@ -203,7 +206,7 @@ export function PriceAlertCard({
     const channelMeta = PRICE_ALERT_CHANNEL_META[existingAlert.channel];
     return (
       <div
-        className="mt-6 border border-gold/55 bg-[#fffdf7] p-5"
+        className="mt-6 rounded-xl border border-gold/55 bg-surface p-5"
         data-testid="price-alert-active"
       >
         <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
@@ -267,7 +270,7 @@ export function PriceAlertCard({
   // Subscribe / Edit form state
   return (
     <div
-      className="mt-6 border border-line bg-[#fffdf7] p-5"
+      className="mt-6 rounded-xl border border-line bg-surface p-5"
       data-testid="price-alert-form-card"
     >
       <div className="flex items-start gap-3 border-b border-line pb-4">
@@ -421,7 +424,7 @@ export function PriceAlertCard({
         <div className="flex flex-wrap items-center gap-2.5 pt-1">
           <Button
             type="submit"
-            variant="gold"
+            variant="primary"
             size="sm"
             disabled={saveMutation.isPending}
             data-testid="price-alert-submit-btn"

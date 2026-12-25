@@ -1,6 +1,18 @@
 import { useEffect, useRef, useState } from "react";
-import { Link, NavLink } from "react-router-dom";
-import { Crown, Heart, Menu, Moon, ShoppingBag, Sun, Truck, User } from "lucide-react";
+import { Link, NavLink, useLocation } from "react-router-dom";
+import {
+  Bell,
+  ChevronDown,
+  Crown,
+  Heart,
+  LogIn,
+  Menu,
+  Moon,
+  ShoppingBag,
+  Sun,
+  Truck,
+  UserPlus,
+} from "lucide-react";
 import { BrandLogo } from "@/components/BrandLogo";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
@@ -12,80 +24,120 @@ import { useAuth } from "@/features/auth/AuthContext";
 import { useCart } from "@/features/checkout/CartContext";
 import { useWishlist } from "@/features/wishlist/WishlistContext";
 import { useOrderTracking } from "@/features/orders/OrderTrackingContext";
+import { useNotifications } from "@/features/notifications/NotificationContext";
 import { GlobalSearchBar } from "@/features/catalog/GlobalSearchBar";
 import { cn } from "@/lib/utils";
 
 /**
  * Quiet editorial navigation bar (Direction 1: Dhaka Morning Parcel).
- * Collapses cleanly into a Radix Sheet at <= 1024px so 375x812 and 768x1024
- * keep zero horizontal overflow and unobstructed Bag/Search access.
+ * - Single-row across 375px, 768px, and 1280px+ without horizontal clipping.
+ * - Guests see a single clean "Sign in" link; Notification Bell + unread badge
+ *   render exclusively for authenticated users.
  */
 export function Header() {
+  const location = useLocation();
   const { tenant } = useTenant();
   const { isDark, toggleTheme } = useTheme();
-  const { user, setAuthModalOpen, setProfileModalOpen } = useAuth();
-  const { totalCount, setDrawerOpen } = useCart();
+  const { user, setProfileModalOpen } = useAuth();
+  const { totalCount, isHydrating, cartChangeTick, setDrawerOpen } = useCart();
   const { totalCount: wishlistCount, setDrawerOpen: setWishlistDrawerOpen } = useWishlist();
   const { openTracker } = useOrderTracking();
+  const { notifications, unreadCount, markAllRead, clearNotifications } = useNotifications();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
-  const [bagBouncing, setBagBouncing] = useState(false);
+  const [notificationsExpanded, setNotificationsExpanded] = useState(false);
+  const [bellOpen, setBellOpen] = useState(false);
+  const [bagPulseSeq, setBagPulseSeq] = useState(0);
+  const [bagPulsing, setBagPulsing] = useState(false);
   const prevTotalCountRef = useRef(totalCount);
+  const prevChangeTickRef = useRef(cartChangeTick);
+  const bagBadgeRef = useRef<HTMLSpanElement | null>(null);
+  const bellContainerRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
-    let timer: number | undefined;
-    if (totalCount > prevTotalCountRef.current) {
-      setBagBouncing(false);
-      // Force next frame so rapid consecutive adds cleanly re-trigger the bounce
-      const frame = window.requestAnimationFrame(() => {
-        setBagBouncing(true);
-        timer = window.setTimeout(() => setBagBouncing(false), 500);
-      });
-      prevTotalCountRef.current = totalCount;
-      return () => {
-        window.cancelAnimationFrame(frame);
-        if (timer !== undefined) window.clearTimeout(timer);
-      };
-    }
+    const tickChanged = cartChangeTick !== prevChangeTickRef.current;
+    const countChangedPostHydration = !isHydrating && totalCount !== prevTotalCountRef.current;
+    prevChangeTickRef.current = cartChangeTick;
     prevTotalCountRef.current = totalCount;
-  }, [totalCount]);
+
+    if (!tickChanged && !countChangedPostHydration) return;
+
+    const badgeEl = bagBadgeRef.current;
+    if (badgeEl) {
+      badgeEl.classList.remove("animate-badge-pulse");
+      void badgeEl.offsetWidth;
+      badgeEl.classList.add("animate-badge-pulse");
+    }
+
+    setBagPulsing(true);
+    setBagPulseSeq((seq) => seq + 1);
+    const timer = window.setTimeout(() => setBagPulsing(false), 600);
+    return () => window.clearTimeout(timer);
+  }, [cartChangeTick, totalCount, isHydrating]);
+
+  useEffect(() => {
+    if (!bellOpen) return;
+    const handlePointerDown = (event: MouseEvent) => {
+      if (bellContainerRef.current && !bellContainerRef.current.contains(event.target as Node)) {
+        setBellOpen(false);
+      }
+    };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setBellOpen(false);
+    };
+    document.addEventListener("mousedown", handlePointerDown);
+    document.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", handlePointerDown);
+      document.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [bellOpen]);
+
+  useEffect(() => {
+    if (!user) {
+      setBellOpen(false);
+      setNotificationsExpanded(false);
+    }
+  }, [user]);
 
   return (
     <>
-      <div className="bg-announcement px-3 py-2 text-center text-[10px] font-semibold uppercase leading-snug tracking-[0.15em] text-navy sm:px-4 sm:text-[11px]">
+      <div className="bg-announcement px-3 py-2 text-center text-[10px] font-semibold uppercase leading-snug tracking-[0.14em] text-navy sm:px-4 sm:text-[11px]">
         {tenant.announcement}
       </div>
 
       <header className="sticky top-0 z-30 border-b border-line bg-paper/95 backdrop-blur-md transition-colors duration-200">
-        <div className="mx-auto flex h-[68px] max-w-[1360px] items-center justify-between gap-3 px-3 sm:px-5 lg:h-[74px] xl:gap-4 xl:px-6">
-          <div className="flex shrink-0 items-center gap-1 sm:gap-2">
+        <div className="mx-auto flex h-[62px] max-w-[1360px] items-center justify-between gap-1.5 px-3 sm:h-[68px] sm:gap-3 sm:px-5 lg:h-[74px] xl:gap-4 xl:px-6">
+          {/* Left Zone: Mobile Menu + Brand Wordmark */}
+          <div className="flex min-w-0 shrink-0 items-center gap-1 sm:gap-2">
             <button
               type="button"
               onClick={() => setMobileMenuOpen(true)}
               aria-label="Open navigation menu"
-              className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-ink transition-colors hover:bg-cream hover:text-navy focus-visible:outline-2 focus-visible:outline-navy lg:hidden"
+              className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-ink transition-colors hover:bg-cream hover:text-navy focus-visible:outline-2 focus-visible:outline-navy sm:h-10 sm:w-10 lg:hidden"
             >
-              <Menu className="h-[18px] w-[18px]" strokeWidth={1.6} aria-hidden="true" />
+              <Menu className="h-[18px] w-[18px]" strokeWidth={1.65} aria-hidden="true" />
             </button>
             <Link
               to="/"
               aria-label="ZIPGRIP.DELIVERY Home"
-              className="inline-flex min-h-11 shrink-0 items-center rounded-lg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-navy"
+              className="inline-flex min-h-10 shrink-0 items-center rounded-lg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-navy"
             >
-              <BrandLogo tone="light" />
+              <BrandLogo tone="light" compactMobile />
             </Link>
           </div>
 
+          {/* Center Zone: Desktop Primary Navigation */}
           <nav
             aria-label="Primary navigation"
-            className="hidden shrink-0 items-center gap-3 lg:flex xl:gap-5 2xl:gap-6"
+            className="hidden shrink-0 items-center gap-3 lg:flex xl:gap-4 2xl:gap-5"
           >
             <NavLink
               to="/"
               end
               className={({ isActive }) =>
                 cn(
-                  "text-[12.5px] font-semibold whitespace-nowrap transition-colors hover:text-gold-text xl:text-[13px]",
-                  isActive ? "text-navy" : "text-ink"
+                  "border-b-2 py-1 text-[12.5px] font-semibold whitespace-nowrap transition-colors hover:text-navy xl:text-[13px]",
+                  isActive ? "border-[#f0c400] text-navy" : "border-transparent text-ink"
                 )
               }
             >
@@ -97,8 +149,8 @@ export function Header() {
                 to={`/shop/${cat.id}`}
                 className={({ isActive }) =>
                   cn(
-                    "text-[12.5px] font-semibold whitespace-nowrap transition-colors hover:text-gold-text xl:text-[13px]",
-                    isActive ? "text-navy" : "text-ink"
+                    "border-b-2 py-1 text-[12.5px] font-semibold whitespace-nowrap transition-colors hover:text-navy xl:text-[13px]",
+                    isActive ? "border-[#f0c400] text-navy" : "border-transparent text-ink"
                   )
                 }
               >
@@ -107,7 +159,8 @@ export function Header() {
             ))}
           </nav>
 
-          <div className="flex shrink-0 items-center gap-1 sm:gap-1.5 xl:gap-2">
+          {/* Right Zone: Search, Theme Switch, Role-Aware Notifications, Auth, Bag */}
+          <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
             <GlobalSearchBar />
 
             <button
@@ -119,67 +172,147 @@ export function Header() {
               data-testid="theme-toggle-btn"
               onClick={toggleTheme}
               className={cn(
-                "relative inline-flex h-8 w-[54px] shrink-0 items-center rounded-full border p-0.5 transition-colors duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-navy",
+                "relative inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full border transition-colors duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-navy sm:w-[52px] sm:justify-start sm:p-0.5",
                 isDark
-                  ? "border-gold/55 bg-[#121a2d] shadow-[inset_0_1px_3px_rgba(0,0,0,0.55)]"
-                  : "border-line-strong bg-cream shadow-[inset_0_1px_2px_rgba(14,24,40,0.08)]"
+                  ? "border-[#f0c400]/55 bg-[#121a2d] text-[#f0c400]"
+                  : "border-line-strong bg-cream text-navy"
               )}
             >
               <Sun
                 className={cn(
-                  "pointer-events-none absolute left-1.5 h-3.5 w-3.5 transition-opacity duration-200",
-                  isDark ? "text-muted/70 opacity-60" : "text-gold-text opacity-0"
+                  "pointer-events-none hidden sm:block sm:absolute sm:left-1.5 sm:h-3.5 sm:w-3.5 sm:transition-opacity sm:duration-200",
+                  isDark ? "text-muted/70 opacity-60" : "text-navy opacity-0"
                 )}
                 strokeWidth={2}
                 aria-hidden="true"
               />
               <Moon
                 className={cn(
-                  "pointer-events-none absolute right-1.5 h-3.5 w-3.5 transition-opacity duration-200",
-                  isDark ? "text-gold-soft opacity-0" : "text-secondary/75 opacity-60"
+                  "pointer-events-none hidden sm:block sm:absolute sm:right-1.5 sm:h-3.5 sm:w-3.5 sm:transition-opacity sm:duration-200",
+                  isDark ? "text-[#f0c400] opacity-0" : "text-secondary/75 opacity-60"
                 )}
                 strokeWidth={2}
                 aria-hidden="true"
               />
               <span
                 className={cn(
-                  "inline-flex h-6 w-6 items-center justify-center rounded-full shadow-[0_2px_6px_rgba(14,24,40,0.22)] transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)]",
+                  "inline-flex h-6 w-6 items-center justify-center rounded-full transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] sm:shadow-[0_1px_4px_rgba(14,24,40,0.2)]",
                   isDark
-                    ? "translate-x-[24px] bg-gradient-to-br from-[#fae06c] to-[#dfb000] text-[#0e172a]"
-                    : "translate-x-0 bg-surface text-gold-text"
+                    ? "sm:translate-x-[22px] sm:bg-[#f0c400] sm:text-[#0e172a]"
+                    : "sm:translate-x-0 sm:bg-surface sm:text-navy"
                 )}
               >
                 {isDark ? (
-                  <Moon className="h-3.5 w-3.5" strokeWidth={2.1} aria-hidden="true" />
+                  <Moon className="h-3.5 w-3.5" strokeWidth={2} aria-hidden="true" />
                 ) : (
-                  <Sun className="h-3.5 w-3.5" strokeWidth={2.1} aria-hidden="true" />
+                  <Sun className="h-3.5 w-3.5" strokeWidth={2} aria-hidden="true" />
                 )}
               </span>
             </button>
 
+            {/* Role-Aware Persistent Notification Bell: strictly hidden for guests */}
+            {user && (
+              <div ref={bellContainerRef} className="relative shrink-0">
+                <button
+                  type="button"
+                  data-testid="notification-bell-btn"
+                  aria-expanded={bellOpen}
+                  aria-haspopup="dialog"
+                  aria-label={
+                    unreadCount > 0
+                      ? `Notifications (${unreadCount} unread)`
+                      : "Notifications"
+                  }
+                  onClick={() => {
+                    const next = !bellOpen;
+                    setBellOpen(next);
+                    if (next && unreadCount > 0) markAllRead();
+                  }}
+                  className="btn-ivory-luminous relative inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-navy transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] hover:-translate-y-[0.5px] active:translate-y-0 active:scale-[0.97] focus-visible:outline-2 focus-visible:outline-navy sm:h-10 sm:w-10"
+                >
+                  <Bell className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" />
+                  {unreadCount > 0 && (
+                    <span
+                      data-testid="notification-unread-badge"
+                      className="tabular absolute -right-0.5 -top-0.5 inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-navy px-1 font-sans text-[10px] font-bold text-[#fdfbf7]"
+                    >
+                      {unreadCount > 9 ? "9+" : unreadCount}
+                    </span>
+                  )}
+                </button>
+
+                {bellOpen && (
+                  <div
+                    role="dialog"
+                    aria-label="Account notifications"
+                    data-testid="notification-popover"
+                    className="absolute right-0 top-[calc(100%+8px)] z-50 w-[min(320px,calc(100vw-1.5rem))] rounded-2xl border border-line-strong bg-surface p-3.5 shadow-[0_18px_42px_rgba(14,24,40,0.14)]"
+                  >
+                    <div className="flex items-center justify-between border-b border-line pb-2.5">
+                      <p className="font-sans text-xs font-semibold text-navy">
+                        Notifications
+                      </p>
+                      {notifications.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={clearNotifications}
+                          className="font-sans text-[11px] font-medium text-secondary hover:text-danger"
+                        >
+                          Clear all
+                        </button>
+                      )}
+                    </div>
+
+                    {notifications.length === 0 ? (
+                      <p className="py-6 text-center font-sans text-xs text-muted">
+                        You are all caught up. Dispatch and bag updates appear here.
+                      </p>
+                    ) : (
+                      <ul className="mt-2.5 max-h-64 space-y-2 overflow-y-auto pr-0.5">
+                        {notifications.slice(0, 8).map((item) => (
+                          <li
+                            key={item.id}
+                            className="rounded-xl border border-line bg-cream/65 px-3 py-2"
+                          >
+                            <p className="font-sans text-[10px] font-semibold uppercase tracking-[0.08em] text-muted">
+                              {item.title}
+                            </p>
+                            <p className="mt-0.5 font-sans text-xs leading-snug text-ink">
+                              {item.message}
+                            </p>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Auth Control: Single clean "Sign in" link for guests; Profile button when signed in */}
             {user ? (
               <button
                 type="button"
                 onClick={() => setProfileModalOpen(true)}
                 data-testid="profile-open-btn"
-                className="hidden h-10 items-center gap-1.5 rounded-full border border-line-strong bg-cream px-3 text-[13px] font-semibold text-navy transition-colors hover:bg-surface focus-visible:outline-2 focus-visible:outline-navy sm:inline-flex"
+                className="btn-ivory-luminous inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full px-2.5 text-[12px] font-semibold text-navy-deep transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] hover:-translate-y-[0.5px] active:translate-y-0 active:scale-[0.97] focus-visible:outline-2 focus-visible:outline-navy sm:h-10 sm:px-3 sm:text-[13px]"
                 title="View profile & VIP rewards"
                 aria-label={`Open profile and VIP rewards for ${user.fullName}`}
               >
-                <Crown className="h-3.5 w-3.5 text-gold-text" strokeWidth={1.7} aria-hidden="true" />
-                <span className="max-w-24 truncate">{user.fullName}</span>
+                <Crown className="h-3.5 w-3.5 shrink-0 text-navy" strokeWidth={1.8} aria-hidden="true" />
+                <span className="hidden max-w-16 truncate min-[400px]:inline xl:max-w-20">
+                  {user.fullName.split(" ")[0]}
+                </span>
               </button>
             ) : (
-              <button
-                type="button"
-                onClick={() => setAuthModalOpen(true)}
+              <Link
+                to="/login"
+                state={{ from: location.pathname }}
                 data-testid="auth-open-btn"
-                aria-label="Sign in"
-                className="hidden h-10 items-center gap-1.5 rounded-full px-2.5 text-[13px] font-semibold text-ink transition-colors hover:bg-cream hover:text-navy focus-visible:outline-2 focus-visible:outline-navy sm:inline-flex"
+                className="inline-flex h-9 shrink-0 items-center justify-center rounded-full px-2 font-sans text-[12.5px] font-semibold whitespace-nowrap text-navy transition-colors hover:bg-cream hover:text-navy-deep focus-visible:outline-2 focus-visible:outline-navy sm:h-10 sm:px-3 sm:text-[13px]"
               >
-                <User className="h-4 w-4" strokeWidth={1.6} aria-hidden="true" />
-                <span className="hidden xl:inline">Sign in</span>
-              </button>
+                Sign in
+              </Link>
             )}
 
             <button
@@ -187,7 +320,7 @@ export function Header() {
               onClick={() => setWishlistDrawerOpen(true)}
               data-testid="wishlist-open-btn"
               aria-label={`Wishlist ${wishlistCount}, open saved wishlist`}
-              className="hidden h-10 items-center justify-center gap-1.5 rounded-full border border-line-strong/80 bg-surface px-3 font-sans text-[13px] font-semibold tracking-[-0.01em] text-navy-deep shadow-[0_1px_2px_rgba(14,24,40,0.04)] transition-all duration-150 hover:border-navy/35 hover:bg-cream focus-visible:outline-2 focus-visible:outline-navy sm:inline-flex"
+              className="btn-ivory-luminous hidden h-10 shrink-0 items-center justify-center gap-1.5 rounded-full px-3 font-sans text-[13px] font-semibold tracking-[-0.01em] text-navy-deep transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] hover:-translate-y-[0.5px] active:translate-y-0 active:scale-[0.97] focus-visible:outline-2 focus-visible:outline-navy md:inline-flex"
             >
               <Heart
                 className={cn(
@@ -201,9 +334,7 @@ export function Header() {
                 data-testid="wishlist-count"
                 className={cn(
                   "tabular inline-flex h-5 min-w-5 items-center justify-center rounded-full px-1.5 font-sans text-[11px] font-bold transition-colors",
-                  wishlistCount > 0
-                    ? "bg-navy/10 text-navy-deep"
-                    : "bg-cream text-muted"
+                  wishlistCount > 0 ? "bg-navy/10 text-navy-deep" : "bg-cream text-muted"
                 )}
               >
                 {wishlistCount}
@@ -215,17 +346,27 @@ export function Header() {
               onClick={() => setDrawerOpen(true)}
               data-testid="bag-open-btn"
               aria-label={`Bag ${totalCount}, open shopping bag`}
-              className="inline-flex h-11 items-center justify-center gap-1.5 rounded-full border border-line-strong bg-surface px-2.5 font-sans text-[13px] font-semibold tracking-[-0.01em] text-navy-deep shadow-[0_1px_2px_rgba(14,24,40,0.05)] transition-all duration-150 hover:border-navy/35 hover:bg-cream focus-visible:outline-2 focus-visible:outline-navy sm:h-10 sm:gap-2 sm:px-3.5"
+              className="btn-ivory-luminous inline-flex h-9 shrink-0 items-center justify-center gap-1.5 rounded-full px-2.5 font-sans text-[12.5px] font-semibold tracking-[-0.01em] text-navy-deep transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] hover:-translate-y-[0.5px] active:translate-y-0 active:scale-[0.97] focus-visible:outline-2 focus-visible:outline-navy sm:h-10 sm:gap-2 sm:px-3.5 sm:text-[13px]"
             >
-              <ShoppingBag className="h-4 w-4 text-navy" strokeWidth={1.7} aria-hidden="true" />
+              <ShoppingBag className="h-4 w-4 shrink-0 text-navy" strokeWidth={1.75} aria-hidden="true" />
               <span className="hidden sm:inline">Bag</span>
               <span
+                ref={bagBadgeRef}
                 data-testid="bag-count"
+                data-pulsing={bagPulsing ? "true" : "false"}
                 className={cn(
-                  "badge-gold-luminous tabular inline-flex h-5 min-w-5 items-center justify-center rounded-full px-1.5 font-sans text-[11px] font-bold text-[#0e2350]",
-                  bagBouncing && "animate-badge-bounce"
+                  "tabular relative inline-flex h-5 min-w-5 items-center justify-center rounded-full px-1.5 font-sans text-[11px] font-bold transition-colors",
+                  totalCount > 0 ? "bg-navy text-[#fdfbf7]" : "bg-cream text-muted",
+                  bagPulsing && "animate-badge-pulse"
                 )}
               >
+                {bagPulsing && bagPulseSeq > 0 && (
+                  <span
+                    key={bagPulseSeq}
+                    aria-hidden="true"
+                    className="animate-badge-pulse-ring pointer-events-none absolute inset-0 rounded-full ring-2 ring-[#f0c400]"
+                  />
+                )}
                 {totalCount}
               </span>
             </button>
@@ -235,42 +376,104 @@ export function Header() {
 
       <Dialog open={mobileMenuOpen} onOpenChange={setMobileMenuOpen}>
         <DialogContent side="left" className="p-0">
-          <div className="border-b border-line px-6 py-5">
+          <div className="border-b border-line px-5 py-4 pr-14 sm:px-6 sm:py-5">
             <DialogTitle className="text-lg">
               <BrandLogo tone="light" />
             </DialogTitle>
-            <DialogDescription className="mt-1">Explore ZipGrip worlds and region settings</DialogDescription>
+            <DialogDescription className="mt-1 text-xs">
+              Explore ZipGrip worlds and region settings
+            </DialogDescription>
           </div>
 
-          <div className="border-b border-line px-6 py-4 md:hidden">
+          <div className="border-b border-line px-5 py-4 sm:px-6 md:hidden">
             <p className="mb-2 text-xs font-medium text-muted">Delivery hub</p>
             <TenantSwitcher compact />
           </div>
 
-          <div className="flex items-center justify-between border-b border-line px-6 py-3.5">
-            <span className="font-sans text-xs font-medium text-secondary">
-              Appearance
-            </span>
-            <button
-              type="button"
-              onClick={toggleTheme}
-              className="inline-flex min-h-9 items-center gap-2 rounded-full border border-line-strong bg-cream px-3.5 font-sans text-xs font-semibold text-navy-deep transition-colors hover:bg-surface"
-            >
-              {isDark ? (
-                <>
-                  <Sun className="h-3.5 w-3.5 text-gold-text" aria-hidden="true" />
-                  Light mode
-                </>
-              ) : (
-                <>
-                  <Moon className="h-3.5 w-3.5 text-navy" aria-hidden="true" />
-                  Midnight mode
-                </>
-              )}
-            </button>
-          </div>
+          {/* Persistent Notification Panel inside Mobile Drawer: strictly hidden for guests */}
+          {user && (
+            <div className="border-b border-line px-5 py-3 sm:px-6">
+              <button
+                type="button"
+                data-testid="mobile-menu-notifications-toggle"
+                aria-expanded={notificationsExpanded}
+                onClick={() => {
+                  const next = !notificationsExpanded;
+                  setNotificationsExpanded(next);
+                  if (next && unreadCount > 0) markAllRead();
+                }}
+                className="flex w-full items-center justify-between gap-2 py-1 text-left focus-visible:outline-2 focus-visible:outline-navy"
+              >
+                <span className="inline-flex items-center gap-2 font-sans text-xs font-semibold text-navy-deep">
+                  <Bell className="h-4 w-4 text-navy" strokeWidth={1.8} aria-hidden="true" />
+                  Notifications
+                </span>
+                <span className="inline-flex items-center gap-1.5">
+                  {unreadCount > 0 ? (
+                    <span className="tabular inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-navy px-1.5 font-sans text-[10.5px] font-bold text-[#fdfbf7]">
+                      {unreadCount}
+                    </span>
+                  ) : (
+                    <span className="font-sans text-[11px] font-medium text-muted">
+                      {notifications.length > 0 ? `${notifications.length} recent` : "All caught up"}
+                    </span>
+                  )}
+                  <ChevronDown
+                    className={cn(
+                      "h-3.5 w-3.5 text-muted transition-transform duration-200",
+                      notificationsExpanded && "rotate-180"
+                    )}
+                    aria-hidden="true"
+                  />
+                </span>
+              </button>
 
-          <nav aria-label="Mobile navigation" className="flex-1 overflow-y-auto px-6 py-3">
+              {notificationsExpanded && (
+                <div
+                  data-testid="mobile-menu-notifications-list"
+                  className="mt-2.5 space-y-2 rounded-xl border border-line bg-cream/65 p-2.5"
+                >
+                  {notifications.length === 0 ? (
+                    <p className="px-1 py-2 text-center font-sans text-[11.5px] leading-relaxed text-muted">
+                      No alerts yet. Bag updates, restock alerts, and order statuses appear here.
+                    </p>
+                  ) : (
+                    <>
+                      <div className="flex items-center justify-between px-1">
+                        <span className="font-sans text-[10.5px] font-bold uppercase tracking-[0.09em] text-muted">
+                          Recent updates
+                        </span>
+                        <button
+                          type="button"
+                          onClick={clearNotifications}
+                          className="font-sans text-[11px] font-semibold text-secondary hover:text-danger"
+                        >
+                          Clear all
+                        </button>
+                      </div>
+                      <ul className="max-h-40 space-y-1.5 overflow-y-auto pr-0.5">
+                        {notifications.slice(0, 5).map((item) => (
+                          <li
+                            key={item.id}
+                            className="rounded-lg border border-line bg-surface px-2.5 py-2"
+                          >
+                            <p className="font-sans text-[10px] font-bold uppercase tracking-[0.08em] text-muted">
+                              {item.title}
+                            </p>
+                            <p className="mt-0.5 font-sans text-[12px] leading-snug text-ink">
+                              {item.message}
+                            </p>
+                          </li>
+                        ))}
+                      </ul>
+                    </>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+
+          <nav aria-label="Mobile navigation" className="flex-1 overflow-y-auto px-5 py-3 sm:px-6">
             <ul className="divide-y divide-line">
               <li>
                 <Link
@@ -333,10 +536,10 @@ export function Header() {
             </ul>
           </nav>
 
-          <div className="border-t border-line bg-cream p-6">
+          <div className="border-t border-line bg-cream p-5 sm:p-6">
             {user ? (
               <Button
-                variant="gold"
+                variant="primary"
                 className="w-full"
                 onClick={() => {
                   setMobileMenuOpen(false);
@@ -347,16 +550,28 @@ export function Header() {
                 My VIP rewards ({user.fullName})
               </Button>
             ) : (
-              <Button
-                variant="primary"
-                className="w-full"
-                onClick={() => {
-                  setMobileMenuOpen(false);
-                  setAuthModalOpen(true);
-                }}
-              >
-                Sign in or create account
-              </Button>
+              <div className="grid grid-cols-2 gap-2.5">
+                <Button asChild variant="outline" className="h-11 w-full px-3 text-xs">
+                  <Link
+                    to="/login"
+                    state={{ from: location.pathname }}
+                    onClick={() => setMobileMenuOpen(false)}
+                  >
+                    <LogIn className="h-3.5 w-3.5" strokeWidth={1.8} aria-hidden="true" />
+                    Sign in
+                  </Link>
+                </Button>
+                <Button asChild variant="primary" className="h-11 w-full px-3 text-xs">
+                  <Link
+                    to="/register"
+                    state={{ from: location.pathname }}
+                    onClick={() => setMobileMenuOpen(false)}
+                  >
+                    <UserPlus className="h-3.5 w-3.5" strokeWidth={1.8} aria-hidden="true" />
+                    Register
+                  </Link>
+                </Button>
+              </div>
             )}
           </div>
         </DialogContent>

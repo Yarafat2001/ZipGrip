@@ -76,12 +76,20 @@ export interface ConciergeChatTurn {
   text: string;
 }
 
+export interface ConciergeRagHighlight {
+  heading: string;
+  guideTitle?: string;
+  body: string;
+}
+
 export interface ConciergeRagFallback {
   recommendedProducts: ConciergeProductDto[];
   sources: ConciergeRagSource[];
   action: ConciergeAction;
   suggestedPrompts: string[];
+  summary?: string;
   excerpt?: string;
+  highlights?: ConciergeRagHighlight[];
 }
 
 export interface ConciergeChatResponse {

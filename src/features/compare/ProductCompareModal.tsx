@@ -1,12 +1,13 @@
 import { Link } from "react-router-dom";
 import { useQueries } from "@tanstack/react-query";
-import { ArrowLeftRight, ShoppingBag, Star, Trash2, X } from "lucide-react";
+import { ArrowLeftRight, Plus, Star, Trash2, X } from "lucide-react";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { CATEGORIES } from "@/lib/api/catalogMeta";
 import { fetchProductReviews } from "@/lib/api/reviews";
 import { ARTISAN_MATERIALS, GOLD_FINISHES, getProductCraftMeta } from "@/lib/catalogFilters";
 import { cn, formatMoney } from "@/lib/utils";
+import { resolveProductImageUrl } from "@/lib/mediaAssets";
 import { useTenant } from "@/features/tenant/TenantContext";
 import { useCart } from "@/features/checkout/CartContext";
 import { WishlistButton } from "@/features/wishlist/WishlistButton";
@@ -20,16 +21,17 @@ export function ProductCompareTray() {
   return (
     <div
       data-testid="compare-tray"
-      className="fixed bottom-4 left-4 z-40 flex max-w-[calc(100vw-8.5rem)] items-center gap-2.5 rounded-2xl border border-[#c9ad63]/65 bg-surface/96 px-3 py-2 shadow-[0_14px_40px_rgba(14,24,40,0.2)] backdrop-blur-md sm:bottom-5 sm:left-5 sm:gap-3 sm:px-3.5 sm:py-2.5"
+      className="fixed bottom-3.5 left-3 z-40 flex max-w-[calc(100vw-5.25rem)] items-center gap-2 rounded-2xl border border-[#c9ad63]/65 bg-surface/96 px-2.5 py-2 shadow-[0_14px_40px_rgba(14,24,40,0.2)] backdrop-blur-md sm:bottom-5 sm:left-5 sm:max-w-[calc(100vw-11rem)] sm:gap-3 sm:px-3.5 sm:py-2.5"
     >
       <div className="flex items-center gap-1.5">
         {items.map((product) => (
           <div key={product.id} className="group relative shrink-0">
             <img
-              src={product.imageUrl}
+              src={resolveProductImageUrl(product)}
               alt={product.name}
               width={36}
               height={36}
+              referrerPolicy="no-referrer"
               className="h-9 w-9 rounded-lg border border-line bg-cream object-cover"
             />
             <button
@@ -169,15 +171,15 @@ export function ProductCompareModal() {
               </Button>
             </div>
           ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full min-w-[640px] border-collapse font-sans text-left">
+            <div className="scrollbar-refined overflow-x-auto rounded-xl border border-line bg-surface">
+              <table className="w-full min-w-[640px] border-collapse text-left font-sans">
                 <thead>
-                  <tr className="border-b border-line align-top">
-                    <th className="w-36 pb-4 pr-4 font-sans text-[11px] font-semibold uppercase tracking-[0.08em] text-muted sm:w-44">
+                  <tr className="border-b border-line bg-cream/40 align-top">
+                    <th className="sticky left-0 z-10 w-36 border-r border-line/70 bg-surface px-4 py-4 font-sans text-[11px] font-semibold uppercase tracking-[0.09em] text-muted sm:w-44">
                       Item
                     </th>
                     {items.map((product) => (
-                      <th key={product.id} className="w-56 px-3 pb-4 align-top font-normal">
+                      <th key={product.id} className="w-56 px-3.5 py-4 align-top font-normal">
                         <div className="relative overflow-hidden rounded-xl border border-line bg-cream">
                           <Link
                             to={`/product/${product.id}`}
@@ -185,10 +187,11 @@ export function ProductCompareModal() {
                             className="block aspect-[4/3] w-full overflow-hidden"
                           >
                             <img
-                              src={product.imageUrl}
+                              src={resolveProductImageUrl(product)}
                               alt={product.name}
                               width={240}
                               height={180}
+                              referrerPolicy="no-referrer"
                               className="h-full w-full object-cover transition-transform duration-300 hover:scale-105"
                             />
                           </Link>
@@ -214,8 +217,8 @@ export function ProductCompareModal() {
                 </thead>
                 <tbody className="divide-y divide-line text-[13px]">
                   {/* Pricing */}
-                  <tr>
-                    <th className="py-3.5 pr-4 font-sans text-[12px] font-semibold text-secondary">
+                  <tr className="transition-colors hover:bg-cream/35">
+                    <th className="sticky left-0 z-10 border-r border-line/70 bg-surface px-4 py-3.5 font-sans text-[11.5px] font-semibold uppercase tracking-[0.06em] text-secondary">
                       Price
                     </th>
                     {items.map((product) => {
@@ -238,8 +241,8 @@ export function ProductCompareModal() {
                   </tr>
 
                   {/* Ratings */}
-                  <tr>
-                    <th className="py-3.5 pr-4 font-sans text-[12px] font-semibold text-secondary">
+                  <tr className="transition-colors hover:bg-cream/35">
+                    <th className="sticky left-0 z-10 border-r border-line/70 bg-surface px-4 py-3.5 font-sans text-[11.5px] font-semibold uppercase tracking-[0.06em] text-secondary">
                       Customer rating
                     </th>
                     {items.map((product) => {
@@ -274,8 +277,8 @@ export function ProductCompareModal() {
                   </tr>
 
                   {/* Availability */}
-                  <tr>
-                    <th className="py-3.5 pr-4 font-sans text-[12px] font-semibold text-secondary">
+                  <tr className="transition-colors hover:bg-cream/35">
+                    <th className="sticky left-0 z-10 border-r border-line/70 bg-surface px-4 py-3.5 font-sans text-[11.5px] font-semibold uppercase tracking-[0.06em] text-secondary">
                       Availability
                     </th>
                     {items.map((product) => (
@@ -293,8 +296,8 @@ export function ProductCompareModal() {
                   </tr>
 
                   {/* World & Subcategory */}
-                  <tr>
-                    <th className="py-3.5 pr-4 font-sans text-[12px] font-semibold text-secondary">
+                  <tr className="transition-colors hover:bg-cream/35">
+                    <th className="sticky left-0 z-10 border-r border-line/70 bg-surface px-4 py-3.5 font-sans text-[11.5px] font-semibold uppercase tracking-[0.06em] text-secondary">
                       Collection
                     </th>
                     {items.map((product) => {
@@ -312,8 +315,8 @@ export function ProductCompareModal() {
                   </tr>
 
                   {/* Material */}
-                  <tr>
-                    <th className="py-3.5 pr-4 font-sans text-[12px] font-semibold text-secondary">
+                  <tr className="transition-colors hover:bg-cream/35">
+                    <th className="sticky left-0 z-10 border-r border-line/70 bg-surface px-4 py-3.5 font-sans text-[11.5px] font-semibold uppercase tracking-[0.06em] text-secondary">
                       Material
                     </th>
                     {items.map((product) => {
@@ -328,8 +331,8 @@ export function ProductCompareModal() {
                   </tr>
 
                   {/* Finish */}
-                  <tr>
-                    <th className="py-3.5 pr-4 font-sans text-[12px] font-semibold text-secondary">
+                  <tr className="transition-colors hover:bg-cream/35">
+                    <th className="sticky left-0 z-10 border-r border-line/70 bg-surface px-4 py-3.5 font-sans text-[11.5px] font-semibold uppercase tracking-[0.06em] text-secondary">
                       Finish &amp; accent
                     </th>
                     {items.map((product) => {
@@ -353,12 +356,12 @@ export function ProductCompareModal() {
                   </tr>
 
                   {/* Highlights */}
-                  <tr>
-                    <th className="py-3.5 pr-4 font-sans text-[12px] font-semibold text-secondary">
+                  <tr className="transition-colors hover:bg-cream/35">
+                    <th className="sticky left-0 z-10 border-r border-line/70 bg-surface px-4 py-3.5 font-sans text-[11.5px] font-semibold uppercase tracking-[0.06em] text-secondary">
                       Edit note
                     </th>
                     {items.map((product) => (
-                      <td key={product.id} className="px-3 py-3.5 align-top">
+                      <td key={product.id} className="px-3.5 py-3.5 align-top">
                         <p className="font-sans text-[12px] font-semibold text-gold-text">
                           {product.tag}
                         </p>
@@ -371,11 +374,11 @@ export function ProductCompareModal() {
 
                   {/* Actions */}
                   <tr>
-                    <th className="py-4 pr-4 font-sans text-[12px] font-semibold text-secondary">
+                    <th className="sticky left-0 z-10 border-r border-line/70 bg-surface px-4 py-4 font-sans text-[11.5px] font-semibold uppercase tracking-[0.06em] text-secondary">
                       Action
                     </th>
                     {items.map((product) => (
-                      <td key={product.id} className="px-3 py-4 align-middle">
+                      <td key={product.id} className="px-3.5 py-4 align-middle">
                         <div className="flex items-center gap-2">
                           <Button
                             type="button"
@@ -389,8 +392,10 @@ export function ProductCompareModal() {
                               setDrawerOpen(true);
                             }}
                           >
-                            <ShoppingBag className="h-3.5 w-3.5" strokeWidth={1.7} aria-hidden="true" />
-                            {product.inStock ? "Add to bag" : "Sold out"}
+                            {product.inStock && (
+                              <Plus className="h-3.5 w-3.5" strokeWidth={2.2} aria-hidden="true" />
+                            )}
+                            {product.inStock ? "Add" : "Sold out"}
                           </Button>
                           <WishlistButton
                             productId={product.id}

@@ -1,13 +1,24 @@
 import { useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
-import { ArrowLeft, ArrowLeftRight, ChevronDown, Minus, Plus, ScanBarcode } from "lucide-react";
+import {
+  ArrowLeft,
+  Bell,
+  BellRing,
+  ChevronDown,
+  Minus,
+  Plus,
+  ArrowLeftRight,
+  ScanBarcode,
+} from "lucide-react";
 import { fetchProduct, fetchProducts } from "@/lib/api/client";
 import { fetchProductReviews } from "@/lib/api/reviews";
+import type { RestockAlertConfirmationDto } from "@/lib/api/restockAlerts";
 import { ApiProblemError } from "@/lib/api/problemDetails";
 import { CATEGORIES } from "@/lib/api/catalogMeta";
 import { Button } from "@/components/ui/button";
 import { formatMoney } from "@/lib/utils";
+import { resolveProductImageUrl } from "@/lib/mediaAssets";
 import { findProductByScan, getProductSku } from "@/lib/barcode";
 import { BarcodeLabel } from "@/components/BarcodeLabel";
 import { BarcodeScannerModal } from "@/components/BarcodeScannerModal";
@@ -17,6 +28,7 @@ import { useCompare } from "@/features/compare/CompareContext";
 import { WishlistButton } from "@/features/wishlist/WishlistButton";
 import { ProductReviews, StarRow } from "./ProductReviews";
 import { PriceAlertCard } from "./PriceAlertCard";
+import { RestockNotifyModal } from "./RestockNotifyModal";
 
 const MAX_QTY = 20;
 
@@ -29,6 +41,9 @@ export function ProductDetailPage() {
   const [qty, setQty] = useState(1);
   const [showBarcode, setShowBarcode] = useState(false);
   const [scannerOpen, setScannerOpen] = useState(false);
+  const [restockModalOpen, setRestockModalOpen] = useState(false);
+  const [restockConfirmation, setRestockConfirmation] =
+    useState<RestockAlertConfirmationDto | null>(null);
 
   const numericId = Number(productId);
   const validId = Number.isInteger(numericId) && numericId > 0;
@@ -61,7 +76,7 @@ export function ProductDetailPage() {
         <p className="mt-2 text-sm text-secondary">
           This find may have moved or is not stocked in this storefront.
         </p>
-        <Button asChild variant="gold" className="mt-6">
+        <Button asChild variant="primary" className="mt-6">
           <Link to="/shop">Back to collection</Link>
         </Button>
       </div>
@@ -134,11 +149,12 @@ export function ProductDetailPage() {
       <div className="mt-8 grid gap-8 md:grid-cols-2 lg:gap-14">
         <div className="self-start overflow-hidden bg-cream md:sticky md:top-24">
           <img
-            src={product.imageUrl}
+            src={resolveProductImageUrl(product)}
             alt={product.name}
             width={720}
             height={720}
             decoding="async"
+            referrerPolicy="no-referrer"
             className="aspect-[4/3] h-full w-full object-cover md:aspect-square"
           />
         </div>
@@ -168,55 +184,105 @@ export function ProductDetailPage() {
             </a>
           )}
 
-          <p className="tabular mt-4 text-[26px] font-bold tracking-[-0.015em] text-ink">
-            {formatMoney(product.price, tenant.currencySymbol)}
-          </p>
+          <div className="mt-4 flex flex-wrap items-baseline gap-3">
+            <p className="tabular text-[26px] font-bold tracking-[-0.015em] text-ink">
+              {formatMoney(product.price, tenant.currencySymbol)}
+            </p>
+            {!product.inStock && (
+              <span
+                data-testid="product-out-of-stock-badge"
+                className="rounded-full border border-danger/30 bg-danger-bg px-3 py-1 font-sans text-xs font-bold uppercase tracking-[0.08em] text-danger"
+              >
+                Out of stock
+              </span>
+            )}
+          </div>
           <p className="mt-4 text-[15.5px] leading-[1.82] text-secondary">
             {product.description}
           </p>
 
-          <div className="mt-7 flex items-center gap-4">
-            <span className="text-xs font-semibold uppercase tracking-[0.1em] text-navy">
-              Quantity
-            </span>
-            <div className="inline-flex items-center rounded-full border border-line-strong bg-surface">
-              <button
-                type="button"
-                onClick={() => setQty((q) => Math.max(1, q - 1))}
-                aria-label="Decrease quantity"
-                disabled={qty <= 1}
-                className="inline-flex h-10 w-10 items-center justify-center rounded-l-full text-secondary hover:text-navy focus-visible:outline-2 focus-visible:outline-navy disabled:opacity-40"
-              >
-                <Minus className="h-4 w-4" strokeWidth={1.6} aria-hidden="true" />
-              </button>
-              <span className="tabular min-w-8 text-center text-sm font-semibold text-navy" aria-live="polite">
-                {qty}
+          {product.inStock ? (
+            <div className="mt-7 flex items-center gap-4">
+              <span className="text-xs font-semibold uppercase tracking-[0.1em] text-navy">
+                Quantity
               </span>
-              <button
-                type="button"
-                onClick={() => setQty((q) => Math.min(MAX_QTY, q + 1))}
-                aria-label="Increase quantity"
-                disabled={qty >= MAX_QTY}
-                className="inline-flex h-10 w-10 items-center justify-center rounded-r-full text-secondary hover:text-navy focus-visible:outline-2 focus-visible:outline-navy disabled:opacity-40"
-              >
-                <Plus className="h-4 w-4" strokeWidth={1.6} aria-hidden="true" />
-              </button>
+              <div className="inline-flex items-center rounded-full border border-line-strong bg-surface">
+                <button
+                  type="button"
+                  onClick={() => setQty((q) => Math.max(1, q - 1))}
+                  aria-label="Decrease quantity"
+                  disabled={qty <= 1}
+                  className="inline-flex h-10 w-10 items-center justify-center rounded-l-full text-secondary hover:text-navy focus-visible:outline-2 focus-visible:outline-navy disabled:opacity-40"
+                >
+                  <Minus className="h-4 w-4" strokeWidth={1.6} aria-hidden="true" />
+                </button>
+                <span className="tabular min-w-8 text-center text-sm font-semibold text-navy" aria-live="polite">
+                  {qty}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setQty((q) => Math.min(MAX_QTY, q + 1))}
+                  aria-label="Increase quantity"
+                  disabled={qty >= MAX_QTY}
+                  className="inline-flex h-10 w-10 items-center justify-center rounded-r-full text-secondary hover:text-navy focus-visible:outline-2 focus-visible:outline-navy disabled:opacity-40"
+                >
+                  <Plus className="h-4 w-4" strokeWidth={1.6} aria-hidden="true" />
+                </button>
+              </div>
             </div>
-          </div>
+          ) : (
+            <div className="mt-6 rounded-xl border border-line bg-cream/65 px-4 py-3 font-sans text-xs leading-relaxed text-secondary">
+              {restockConfirmation ? (
+                <span>
+                  Priority alert active for{" "}
+                  <strong className="text-navy-deep">{restockConfirmation.maskedContact}</strong> ·{" "}
+                  {restockConfirmation.estimatedRestockWindow}.
+                </span>
+              ) : (
+                <span>
+                  Currently sold out at {tenant.name}. Join the priority list and we&apos;ll message
+                  you the moment fresh inventory arrives.
+                </span>
+              )}
+            </div>
+          )}
 
           <div className="mt-7 flex flex-col gap-3 sm:flex-row sm:flex-wrap">
-            <Button
-              type="button"
-              variant="gold"
-              size="lg"
-              className="tabular w-full sm:w-auto sm:min-w-64"
-              onClick={() => {
-                addItem(product.id, qty);
-                setDrawerOpen(true);
-              }}
-            >
-              Add to bag · {formatMoney(product.price * qty, tenant.currencySymbol)}
-            </Button>
+            {product.inStock ? (
+              <Button
+                type="button"
+                variant="primary"
+                size="lg"
+                className="tabular w-full sm:w-auto sm:min-w-64"
+                onClick={() => {
+                  addItem(product.id, qty);
+                  setDrawerOpen(true);
+                }}
+              >
+                Add to bag · {formatMoney(product.price * qty, tenant.currencySymbol)}
+              </Button>
+            ) : (
+              <Button
+                type="button"
+                variant={restockConfirmation ? "outline" : "primary"}
+                size="lg"
+                data-testid="notify-restock-btn"
+                className="w-full sm:w-auto sm:min-w-64"
+                onClick={() => setRestockModalOpen(true)}
+              >
+                {restockConfirmation ? (
+                  <>
+                    <BellRing className="h-4 w-4" strokeWidth={1.8} aria-hidden="true" />
+                    Restock alert set · Edit
+                  </>
+                ) : (
+                  <>
+                    <Bell className="h-4 w-4" strokeWidth={1.8} aria-hidden="true" />
+                    Notify me when back in stock
+                  </>
+                )}
+              </Button>
+            )}
             <WishlistButton
               productId={product.id}
               productName={product.name}
@@ -310,6 +376,13 @@ export function ProductDetailPage() {
         title="Scan product barcode"
         description={`Verify ${sku} or scan another item to jump straight to its page.`}
         placeholder={`e.g. ${sku}`}
+      />
+
+      <RestockNotifyModal
+        product={product}
+        open={restockModalOpen}
+        onOpenChange={setRestockModalOpen}
+        onSubscribed={setRestockConfirmation}
       />
     </div>
   );

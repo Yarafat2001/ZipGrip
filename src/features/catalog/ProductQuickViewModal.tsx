@@ -1,16 +1,30 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
-import { ArrowRight, Minus, Plus } from "lucide-react";
+import {
+  AlertCircle,
+  ArrowLeftRight,
+  ArrowRight,
+  Bell,
+  Check,
+  Minus,
+  Package,
+  Plus,
+  ShieldCheck,
+  Truck,
+} from "lucide-react";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { CATEGORIES, type Product } from "@/lib/api/catalogMeta";
 import { fetchProductReviews } from "@/lib/api/reviews";
-import { formatMoney } from "@/lib/utils";
+import { cn, formatMoney } from "@/lib/utils";
+import { resolveProductImageUrl } from "@/lib/mediaAssets";
 import { useTenant } from "@/features/tenant/TenantContext";
 import { useCart } from "@/features/checkout/CartContext";
+import { useCompare } from "@/features/compare/CompareContext";
 import { WishlistButton } from "@/features/wishlist/WishlistButton";
 import { StarRow } from "./ProductReviews";
+import { RestockNotifyModal } from "./RestockNotifyModal";
 
 const MAX_QTY = 20;
 
@@ -21,9 +35,9 @@ interface ProductQuickViewModalProps {
 }
 
 /**
- * Editorial two-column luxury quick-view modal allowing shoppers to inspect
- * imagery, ratings, description, adjust quantity, save to wishlist, or add
- * directly to their bag without leaving the catalog grid.
+ * Two-column catalog quick-view modal allowing shoppers to inspect imagery,
+ * ratings, availability, dispatch terms, adjust quantity, compare/save, or add
+ * directly to their bag without leaving the catalog page.
  */
 export function ProductQuickViewModal({
   product,
@@ -31,11 +45,20 @@ export function ProductQuickViewModal({
   onOpenChange,
 }: ProductQuickViewModalProps) {
   const { tenantId, tenant } = useTenant();
-  const { addItem, setDrawerOpen } = useCart();
+  const { items, addItem } = useCart();
+  const { isComparing, toggleItem: toggleCompare } = useCompare();
   const [qty, setQty] = useState(1);
+  const [imgFailed, setImgFailed] = useState(false);
+  const [restockOpen, setRestockOpen] = useState(false);
+
+  const comparing = isComparing(product.id);
+  const inBagQty = items.find((item) => item.productId === product.id)?.quantity ?? 0;
 
   useEffect(() => {
-    if (open) setQty(1);
+    if (open) {
+      setQty(1);
+      setImgFailed(false);
+    }
   }, [open, product.id]);
 
   const { data: reviewsData } = useQuery({
@@ -51,7 +74,6 @@ export function ProductQuickViewModal({
   const handleAddToBag = () => {
     addItem(product.id, qty);
     onOpenChange(false);
-    setDrawerOpen(true);
   };
 
   return (
@@ -59,139 +81,218 @@ export function ProductQuickViewModal({
       <DialogContent
         side="center"
         data-testid="quick-view-modal"
-        className="max-h-[90vh] w-[calc(100%-1.5rem)] max-w-4xl overflow-y-auto rounded-none border border-line bg-paper p-0 shadow-[0_28px_80px_rgba(19,33,54,0.28)]"
+        overlayClassName="bg-overlay/60 backdrop-blur-md"
+        className="scrollbar-refined max-h-[92vh] w-[calc(100%-1.5rem)] max-w-4xl overflow-y-auto rounded-2xl border border-line-strong bg-surface p-0 shadow-[0_28px_80px_rgba(14,24,40,0.32)]"
       >
-        <div className="grid md:grid-cols-[1.04fr_0.96fr]">
-          {/* Left: Edge-to-edge photography */}
-          <div className="relative bg-cream md:min-h-[480px]">
-            <img
-              src={product.imageUrl}
-              alt={product.name}
-              width={720}
-              height={720}
-              decoding="async"
-              className="aspect-[4/3] h-full w-full object-cover md:aspect-auto"
+        <div className="grid md:grid-cols-[1.02fr_0.98fr] md:items-stretch">
+          {/* Left: Full-bleed photography with resilient CSS fallback */}
+          <div className="relative overflow-hidden bg-cream md:min-h-[480px]">
+            {imgFailed ? (
+              <div className="flex aspect-[16/10] h-full w-full flex-col items-center justify-center gap-2.5 bg-gradient-to-br from-cream via-surface to-cream-gold p-6 text-center md:aspect-auto md:p-8">
+                <Package className="h-8 w-8 text-navy/65" strokeWidth={1.6} aria-hidden="true" />
+                <span className="max-w-xs font-serif text-lg text-ink">{product.name}</span>
+              </div>
+            ) : (
+              <img
+                src={resolveProductImageUrl(product)}
+                alt={product.name}
+                width={720}
+                height={720}
+                decoding="async"
+                referrerPolicy="no-referrer"
+                onError={() => setImgFailed(true)}
+                className="aspect-[16/10] h-full w-full object-cover md:aspect-auto"
+              />
+            )}
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-x-0 bottom-0 h-20 bg-gradient-to-t from-[#0b1322]/28 via-[#0b1322]/8 to-transparent"
             />
-            <span className="pointer-events-none absolute left-4 top-4 bg-surface/92 px-3 py-1.5 text-[10px] font-semibold uppercase tracking-[0.1em] text-navy-deep backdrop-blur-xs">
-              {product.tag}
-            </span>
           </div>
 
-          {/* Right: Unboxed luxury purchase module */}
-          <div className="flex flex-col justify-center p-6 sm:p-8 lg:p-10">
-            <p className="kicker-editorial pr-8 text-gold-text">
-              {category?.name ?? product.categoryId} · {product.subcategory}
-            </p>
+          {/* Right: Editorial purchase & inspection panel */}
+          <div className="flex flex-col justify-between p-5 sm:p-8 lg:p-9">
+            <div>
+              <p className="pr-10 font-sans text-[11px] font-semibold uppercase tracking-[0.12em] text-gold-text">
+                {category?.name ?? product.categoryId} · {product.subcategory} · {product.tag}
+              </p>
 
-            <DialogTitle className="mt-2.5 pr-8 font-sans text-[clamp(1.65rem,3vw,2.15rem)] font-semibold leading-[1.12] tracking-[-0.015em] text-navy">
-              {product.name}
-            </DialogTitle>
+              <DialogTitle className="mt-2.5 pr-8 font-serif text-[clamp(1.6rem,2.8vw,2.15rem)] font-medium leading-[1.12] tracking-[-0.02em] text-ink">
+                {product.name}
+              </DialogTitle>
 
-            {reviewSummary && reviewSummary.totalCount > 0 && (
-              <Link
-                to={`/product/${product.id}#reviews`}
-                onClick={() => onOpenChange(false)}
-                className="mt-2.5 inline-flex w-fit items-center gap-2 text-xs text-secondary transition-colors hover:text-navy focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-navy"
-              >
-                <StarRow rating={reviewSummary.averageRating} />
-                <span className="tabular font-semibold text-navy">
-                  {reviewSummary.averageRating.toFixed(1)}
-                </span>
-                <span className="tabular underline underline-offset-4">
-                  {reviewSummary.totalCount}{" "}
-                  {reviewSummary.totalCount === 1 ? "review" : "reviews"}
-                </span>
-              </Link>
-            )}
-
-            <div className="mt-4 flex flex-wrap items-baseline gap-3">
-              <span
-                className="tabular text-2xl font-semibold text-navy"
-                data-testid="quick-view-price"
-              >
-                {formatMoney(product.price, tenant.currencySymbol)}
-              </span>
-              <span className="text-xs text-muted">
-                {product.inStock ? "In stock" : "Currently unavailable"}
-              </span>
-            </div>
-
-            <DialogDescription className="mt-4 text-[14px] leading-[1.8] text-secondary">
-              {product.description}
-            </DialogDescription>
-
-            <div className="mt-6 flex items-center gap-4">
-              <span className="text-[11px] font-semibold uppercase tracking-[0.12em] text-navy">
-                Quantity
-              </span>
-              <div className="inline-flex items-center rounded-full border border-line-strong bg-surface">
-                <button
-                  type="button"
-                  onClick={() => setQty((q) => Math.max(1, q - 1))}
-                  aria-label="Decrease quantity"
-                  disabled={qty <= 1}
-                  className="inline-flex h-10 w-10 items-center justify-center rounded-l-full text-secondary hover:text-navy focus-visible:outline-2 focus-visible:outline-navy disabled:opacity-40"
-                >
-                  <Minus className="h-3.5 w-3.5" strokeWidth={1.6} aria-hidden="true" />
-                </button>
-                <span
-                  className="tabular min-w-8 text-center text-sm font-semibold text-navy"
-                  aria-live="polite"
-                  data-testid="quick-view-qty"
-                >
-                  {qty}
-                </span>
-                <button
-                  type="button"
-                  onClick={() => setQty((q) => Math.min(MAX_QTY, q + 1))}
-                  aria-label="Increase quantity"
-                  disabled={qty >= MAX_QTY}
-                  className="inline-flex h-10 w-10 items-center justify-center rounded-r-full text-secondary hover:text-navy focus-visible:outline-2 focus-visible:outline-navy disabled:opacity-40"
-                >
-                  <Plus className="h-3.5 w-3.5" strokeWidth={1.6} aria-hidden="true" />
-                </button>
-              </div>
-            </div>
-
-            <div className="mt-6 flex flex-col gap-3">
-              <Button
-                type="button"
-                variant="gold"
-                size="lg"
-                disabled={!product.inStock}
-                onClick={handleAddToBag}
-                data-testid="quick-view-add-btn"
-                className="tabular w-full"
-              >
-                Add to bag · {formatMoney(product.price * qty, tenant.currencySymbol)}
-              </Button>
-
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <WishlistButton
-                  productId={product.id}
-                  productName={product.name}
-                  variant="button"
-                  className="flex-1 sm:flex-initial"
-                />
+              {reviewSummary && reviewSummary.totalCount > 0 && (
                 <Link
-                  to={`/product/${product.id}`}
+                  to={`/product/${product.id}#reviews`}
                   onClick={() => onOpenChange(false)}
-                  data-testid="quick-view-details-link"
-                  className="inline-flex min-h-10 items-center gap-1.5 text-xs font-semibold uppercase tracking-[0.08em] text-navy underline-offset-4 hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-navy"
+                  className="mt-2.5 inline-flex w-fit items-center gap-2 text-xs text-secondary transition-colors hover:text-navy focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-navy"
                 >
-                  Full details
-                  <ArrowRight className="h-3.5 w-3.5" strokeWidth={1.6} aria-hidden="true" />
+                  <StarRow rating={reviewSummary.averageRating} />
+                  <span className="tabular font-semibold text-ink">
+                    {reviewSummary.averageRating.toFixed(1)}
+                  </span>
+                  <span className="tabular underline decoration-line-strong underline-offset-4">
+                    {reviewSummary.totalCount}{" "}
+                    {reviewSummary.totalCount === 1 ? "review" : "reviews"}
+                  </span>
                 </Link>
+              )}
+
+              <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-b border-line pb-4">
+                <span
+                  className="tabular font-sans text-2xl font-semibold tracking-[-0.015em] text-ink"
+                  data-testid="quick-view-price"
+                >
+                  {formatMoney(product.price, tenant.currencySymbol)}
+                </span>
+
+                {product.inStock ? (
+                  <span className="inline-flex items-center gap-1.5 font-sans text-xs font-medium text-emerald-700">
+                    <Check className="h-3.5 w-3.5 shrink-0" strokeWidth={2.2} aria-hidden="true" />
+                    In stock · Ready to dispatch
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center gap-1.5 font-sans text-xs font-semibold text-danger">
+                    <AlertCircle className="h-3.5 w-3.5 shrink-0" strokeWidth={2} aria-hidden="true" />
+                    Currently out of stock
+                  </span>
+                )}
+              </div>
+
+              <DialogDescription className="mt-4 text-[14px] leading-[1.75] text-secondary">
+                {product.description}
+              </DialogDescription>
+
+              <div className="mt-4 space-y-1.5 text-xs text-muted">
+                <p className="tabular flex items-center gap-2">
+                  <Truck className="h-3.5 w-3.5 shrink-0 text-navy" strokeWidth={1.7} aria-hidden="true" />
+                  <span>
+                    Same-day dispatch via {tenant.name} from{" "}
+                    {formatMoney(tenant.deliveryFees.insideMetro, tenant.currencySymbol)}
+                  </span>
+                </p>
+                <p className="flex items-center gap-2">
+                  <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-navy" strokeWidth={1.7} aria-hidden="true" />
+                  <span>Curated authentic parcel · 7-day return protection</span>
+                </p>
               </div>
             </div>
 
-            <p className="tabular mt-5 border-t border-line pt-4 text-xs leading-relaxed text-muted">
-              Fulfilled by {tenant.name}. Standard delivery from{" "}
-              {formatMoney(tenant.deliveryFees.insideMetro, tenant.currencySymbol)}.
-            </p>
+            <div className="mt-6 border-t border-line pt-5">
+              {product.inStock && (
+                <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex items-center gap-3">
+                    <span className="text-[11px] font-semibold uppercase tracking-[0.12em] text-secondary">
+                      Quantity
+                    </span>
+                    <div className="inline-flex items-center rounded-full border border-line-strong bg-cream/70 p-0.5">
+                      <button
+                        type="button"
+                        onClick={() => setQty((q) => Math.max(1, q - 1))}
+                        aria-label="Decrease quantity"
+                        disabled={qty <= 1}
+                        className="inline-flex h-9 w-9 items-center justify-center rounded-full text-secondary transition-colors hover:bg-surface hover:text-ink focus-visible:outline-2 focus-visible:outline-navy disabled:opacity-40"
+                      >
+                        <Minus className="h-3.5 w-3.5" strokeWidth={1.8} aria-hidden="true" />
+                      </button>
+                      <span
+                        className="tabular min-w-9 text-center text-sm font-semibold text-ink"
+                        aria-live="polite"
+                        data-testid="quick-view-qty"
+                      >
+                        {qty}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setQty((q) => Math.min(MAX_QTY, q + 1))}
+                        aria-label="Increase quantity"
+                        disabled={qty >= MAX_QTY}
+                        className="inline-flex h-9 w-9 items-center justify-center rounded-full text-secondary transition-colors hover:bg-surface hover:text-ink focus-visible:outline-2 focus-visible:outline-navy disabled:opacity-40"
+                      >
+                        <Plus className="h-3.5 w-3.5" strokeWidth={1.8} aria-hidden="true" />
+                      </button>
+                    </div>
+                  </div>
+
+                  {inBagQty > 0 && (
+                    <span className="tabular text-xs font-medium text-muted">
+                      {inBagQty} already in bag
+                    </span>
+                  )}
+                </div>
+              )}
+
+              <div className="flex flex-col gap-3">
+                {product.inStock ? (
+                  <Button
+                    type="button"
+                    variant="gold"
+                    size="lg"
+                    onClick={handleAddToBag}
+                    data-testid="quick-view-add-btn"
+                    className="tabular h-11 w-full"
+                  >
+                    <Plus className="h-4 w-4" strokeWidth={2.2} aria-hidden="true" />
+                    Add to bag · {formatMoney(product.price * qty, tenant.currencySymbol)}
+                  </Button>
+                ) : (
+                  <Button
+                    type="button"
+                    variant="primary"
+                    size="lg"
+                    onClick={() => setRestockOpen(true)}
+                    data-testid="quick-view-notify-btn"
+                    className="h-11 w-full"
+                  >
+                    <Bell className="h-4 w-4" strokeWidth={1.8} aria-hidden="true" />
+                    Notify me when back in stock
+                  </Button>
+                )}
+
+                <div className="flex flex-wrap items-center justify-between gap-2.5">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <WishlistButton
+                      productId={product.id}
+                      productName={product.name}
+                      variant="button"
+                      className="h-10 px-4 text-xs normal-case tracking-[0.02em]"
+                    />
+
+                    <Button
+                      type="button"
+                      variant={comparing ? "gold" : "secondary"}
+                      size="md"
+                      onClick={() => toggleCompare(product.id)}
+                      aria-pressed={comparing}
+                      data-testid="quick-view-compare-btn"
+                      className={cn("h-10 px-4 text-xs font-semibold", comparing && "normal-case tracking-[0.02em]")}
+                    >
+                      <ArrowLeftRight className="h-3.5 w-3.5" strokeWidth={1.7} aria-hidden="true" />
+                      {comparing ? "Comparing" : "Compare"}
+                    </Button>
+                  </div>
+
+                  <Link
+                    to={`/product/${product.id}`}
+                    onClick={() => onOpenChange(false)}
+                    data-testid="quick-view-details-link"
+                    className="inline-flex min-h-10 items-center gap-1.5 text-xs font-semibold uppercase tracking-[0.08em] text-navy underline-offset-4 transition-colors hover:text-navy-dark hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-navy"
+                  >
+                    Full details
+                    <ArrowRight className="h-3.5 w-3.5" strokeWidth={1.7} aria-hidden="true" />
+                  </Link>
+                </div>
+              </div>
+            </div>
           </div>
         </div>
       </DialogContent>
+
+      <RestockNotifyModal
+        product={product}
+        open={restockOpen}
+        onOpenChange={setRestockOpen}
+      />
     </Dialog>
   );
 }

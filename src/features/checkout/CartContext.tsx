@@ -9,10 +9,12 @@ import {
   type ReactNode,
 } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { clearServerCart, fetchCart, fetchProducts, replaceCart } from "@/lib/api/client";
+import { clearServerCart, fetchCart, fetchProducts, mergeCart, replaceCart } from "@/lib/api/client";
 import { validateCouponCode, type AppliedCoupon } from "@/lib/api/coupons";
 import type { CartLineDto, Product } from "@/lib/api/catalogMeta";
 import { useTenant } from "@/features/tenant/TenantContext";
+import { useNotifications } from "@/features/notifications/NotificationContext";
+import { useAuth } from "@/features/auth/AuthContext";
 
 const MAX_QUANTITY = 20;
 const CART_ID_PATTERN = /^[A-Za-z0-9_-]{16,64}$/;
@@ -46,6 +48,7 @@ interface CartContextValue {
   showToast: (msg: string) => void;
   cartId: string;
   isHydrating: boolean;
+  cartChangeTick: number;
   appliedCoupon: AppliedCoupon | null;
   promoCode: string | null;
   promoLoading: boolean;
@@ -62,7 +65,24 @@ const CartContext = createContext<CartContextValue | null>(null);
 
 const cartIdKey = (tenantId: string) => `zipgrip_cart_id:${tenantId}`;
 const bagKey = (tenantId: string) => `zipgrip_bag_v2:${tenantId}`;
+const bagOwnerKey = (tenantId: string) => `zipgrip_bag_owner:${tenantId}`;
 const promoKey = (tenantId: string) => `zipgrip_promo_v1:${tenantId}`;
+
+function loadBagOwner(tenantId: string): string {
+  try {
+    return localStorage.getItem(bagOwnerKey(tenantId)) || "guest";
+  } catch {
+    return "guest";
+  }
+}
+
+function persistBagOwner(tenantId: string, owner: string): void {
+  try {
+    localStorage.setItem(bagOwnerKey(tenantId), owner);
+  } catch {
+    // ignore storage errors
+  }
+}
 
 function loadStoredPromo(tenantId: string): string | null {
   try {
@@ -142,6 +162,8 @@ function persistItems(tenantId: string, items: CartItem[]): void {
 
 export function CartProvider({ children }: { children: ReactNode }) {
   const { tenantId } = useTenant();
+  const { activeToast, notify } = useNotifications();
+  const { user, sessionVersion, getAccessToken } = useAuth();
   const cartId = useMemo(() => getOrCreateCartId(tenantId), [tenantId]);
   const hydrateKey = `${tenantId}:${cartId}`;
 
@@ -152,8 +174,8 @@ export function CartProvider({ children }: { children: ReactNode }) {
   const rawItems = rawState.tenantId === tenantId ? rawState.items : loadStoredItems(tenantId);
 
   const [hydratedKey, setHydratedKey] = useState<string | null>(null);
+  const [cartChangeTick, setCartChangeTick] = useState(0);
   const [drawerOpen, setDrawerOpen] = useState(false);
-  const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [storedPromo, setStoredPromo] = useState<{ tenantId: string; code: string | null }>(() => ({
     tenantId,
     code: loadStoredPromo(tenantId),
@@ -170,8 +192,9 @@ export function CartProvider({ children }: { children: ReactNode }) {
 
   const rawItemsRef = useRef<CartItem[]>(rawItems);
   rawItemsRef.current = rawItems;
-  const timerRef = useRef<number | null>(null);
   const queueRef = useRef<Promise<void>>(Promise.resolve());
+  const syncedAuthKeyRef = useRef<string | null>(null);
+  const prevUserIdRef = useRef<string | null>(user?.userId ?? null);
 
   // Shared catalog query: HomePage requests the same key so products load once per tenant.
   const productsQuery = useQuery({
@@ -213,9 +236,11 @@ export function CartProvider({ children }: { children: ReactNode }) {
     const validLocal = local.filter((item) => validIds.has(item.productId));
     if (validLocal.length !== local.length) persistItems(tenantId, validLocal);
 
+    const token = getAccessToken();
+
     void (async () => {
       try {
-        const server = await fetchCart(tenantId, cartId);
+        const server = await fetchCart(tenantId, cartId, token);
         if (cancelled) return;
         if (server.length > 0) {
           const serverItems = normalizeLines(server).filter((item) => validIds.has(item.productId));
@@ -223,7 +248,7 @@ export function CartProvider({ children }: { children: ReactNode }) {
           setRawState({ tenantId, items: serverItems });
           persistItems(tenantId, serverItems);
         } else if (validLocal.length > 0) {
-          await replaceCart(tenantId, cartId, validLocal);
+          await replaceCart(tenantId, cartId, validLocal, token);
           if (cancelled) return;
           rawItemsRef.current = validLocal;
           setRawState({ tenantId, items: validLocal });
@@ -245,30 +270,110 @@ export function CartProvider({ children }: { children: ReactNode }) {
     return () => {
       cancelled = true;
     };
-  }, [hydratedKey, hydrateKey, tenantId, cartId, products, productsQuery.isError]);
+  }, [hydratedKey, hydrateKey, tenantId, cartId, products, productsQuery.isError, getAccessToken]);
 
-  const showToast = useCallback((msg: string) => {
-    if (timerRef.current !== null) window.clearTimeout(timerRef.current);
-    setToastMessage(msg);
-    timerRef.current = window.setTimeout(() => setToastMessage(null), 2600);
-  }, []);
+  // Auto-merge guest bag into signed-in user's account cart once per login/register,
+  // and cleanly isolate guest bag when signing out.
+  useEffect(() => {
+    const currentUserId = user?.userId ?? null;
+    const prevUserId = prevUserIdRef.current;
 
-  useEffect(
-    () => () => {
-      if (timerRef.current !== null) window.clearTimeout(timerRef.current);
+    if (prevUserId && !currentUserId) {
+      syncedAuthKeyRef.current = null;
+      prevUserIdRef.current = null;
+      rawItemsRef.current = [];
+      setRawState({ tenantId, items: [] });
+      persistItems(tenantId, []);
+      persistBagOwner(tenantId, "guest");
+      return;
+    }
+
+    prevUserIdRef.current = currentUserId;
+    if (!currentUserId || !products) return;
+
+    const token = getAccessToken();
+    if (!token) return;
+
+    const authSyncKey = `${tenantId}:${currentUserId}:${sessionVersion}`;
+    if (syncedAuthKeyRef.current === authSyncKey) return;
+    syncedAuthKeyRef.current = authSyncKey;
+
+    const validIds = new Set(products.map((p) => p.id));
+    const currentLocal = rawItemsRef.current.filter((item) => validIds.has(item.productId));
+    const owner = loadBagOwner(tenantId);
+    let cancelled = false;
+
+    void (async () => {
+      try {
+        if (owner === "guest" && currentLocal.length > 0) {
+          const merged = await mergeCart(tenantId, cartId, token, currentLocal);
+          if (cancelled) return;
+          const validMerged = normalizeLines(merged).filter((item) => validIds.has(item.productId));
+          rawItemsRef.current = validMerged;
+          setRawState({ tenantId, items: validMerged });
+          setCartChangeTick((t) => t + 1);
+          persistItems(tenantId, validMerged);
+          persistBagOwner(tenantId, currentUserId);
+          notify({
+            title: "Bag synced",
+            message: "Your guest bag items are saved to your account.",
+            tone: "success",
+          });
+          return;
+        }
+
+        const accountCart = await fetchCart(tenantId, cartId, token);
+        if (cancelled) return;
+        const validServer = normalizeLines(accountCart).filter((item) => validIds.has(item.productId));
+        if (validServer.length > 0) {
+          rawItemsRef.current = validServer;
+          setRawState({ tenantId, items: validServer });
+          persistItems(tenantId, validServer);
+        } else if (owner === currentUserId && currentLocal.length > 0) {
+          await replaceCart(tenantId, cartId, currentLocal, token);
+        } else {
+          rawItemsRef.current = [];
+          setRawState({ tenantId, items: [] });
+          persistItems(tenantId, []);
+        }
+        persistBagOwner(tenantId, currentUserId);
+      } catch {
+        // Leave local items intact if sync fails temporarily
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [tenantId, cartId, user?.userId, sessionVersion, products, getAccessToken, notify]);
+
+  const showToast = useCallback(
+    (msg: string) => {
+      notify(msg);
     },
-    []
+    [notify]
   );
+
+  const toastMessage = activeToast?.message ?? null;
 
   const commitItems = useCallback(
     (next: CartItem[], sync: "put" | "delete" | "none") => {
+      const prev = rawItemsRef.current;
+      const changed =
+        prev.length !== next.length ||
+        prev.some((item, idx) => item.productId !== next[idx]?.productId || item.quantity !== next[idx]?.quantity);
       rawItemsRef.current = next;
       setRawState({ tenantId, items: next });
+      if (changed && sync !== "none") {
+        setCartChangeTick((t) => t + 1);
+      }
       persistItems(tenantId, next);
-      if (sync === "put") enqueue(() => replaceCart(tenantId, cartId, next));
-      else if (sync === "delete") enqueue(() => clearServerCart(tenantId, cartId));
+      persistBagOwner(tenantId, user?.userId ?? "guest");
+      const token = getAccessToken();
+      if (sync === "put") enqueue(() => replaceCart(tenantId, cartId, next, token));
+      else if (sync === "delete") enqueue(() => clearServerCart(tenantId, cartId, token));
     },
-    [tenantId, cartId, enqueue]
+    [tenantId, cartId, user?.userId, getAccessToken, enqueue]
   );
 
   const addItem = useCallback(
@@ -477,6 +582,7 @@ export function CartProvider({ children }: { children: ReactNode }) {
       showToast,
       cartId,
       isHydrating,
+      cartChangeTick,
       appliedCoupon,
       promoCode: appliedCoupon?.code ?? null,
       promoLoading,
@@ -500,6 +606,7 @@ export function CartProvider({ children }: { children: ReactNode }) {
       showToast,
       cartId,
       isHydrating,
+      cartChangeTick,
       appliedCoupon,
       promoLoading,
       promoError,

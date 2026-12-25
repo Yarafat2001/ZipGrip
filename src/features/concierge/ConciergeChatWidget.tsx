@@ -39,6 +39,7 @@ import {
   type ConciergeAction,
   type ConciergeChatTurn,
   type ConciergeProductDto,
+  type ConciergeRagHighlight,
   type ConciergeRagSource,
 } from "@/lib/api/concierge";
 import { ApiProblemError } from "@/lib/api/problemDetails";
@@ -53,6 +54,7 @@ interface ChatMessage {
   role: "user" | "assistant";
   text: string;
   excerpt?: string;
+  highlights?: ConciergeRagHighlight[];
   notice?: string;
   products?: ConciergeProductDto[];
   sources?: ConciergeRagSource[];
@@ -531,7 +533,9 @@ export function ConciergeChatWidget() {
         setRagOnlyMode(true);
         const rag = result.ragFallback;
         const hasProducts = (rag?.recommendedProducts?.length ?? 0) > 0;
+        const hasHighlights = (rag?.highlights?.length ?? 0) > 0;
         const hasExcerpt = Boolean(rag?.excerpt);
+        const summaryText = rag?.summary?.trim();
 
         setMessages((prev) => [
           ...prev,
@@ -541,11 +545,14 @@ export function ConciergeChatWidget() {
             isRagOnly: true,
             notice: result.detail,
             excerpt: rag?.excerpt,
-            text: hasExcerpt
-              ? "Here are the relevant details from our store guide:"
-              : hasProducts
-                ? "Here are the closest in-stock picks for you:"
-                : "I couldn't find an exact match. Try asking about a product, budget, care tip, or order number.",
+            highlights: rag?.highlights,
+            text:
+              summaryText ||
+              (hasHighlights || hasExcerpt
+                ? "Here are the relevant details from our store guide:"
+                : hasProducts
+                  ? "Here are the closest in-stock picks for you:"
+                  : "I couldn't find an exact match. Try asking about a product, budget, care tip, or order number."),
             products: rag?.recommendedProducts,
             sources: rag?.sources,
             suggestedPrompts: rag?.suggestedPrompts ?? STARTER_PROMPTS.slice(0, 3),
@@ -620,7 +627,7 @@ export function ConciergeChatWidget() {
         />
       )}
 
-      {/* Floating Draggable ZipGrip Concierge Launcher — compact pill without grip dots */}
+      {/* Floating Draggable ZipGrip Concierge Launcher — compact 44px icon button on mobile, labeled pill on sm+ */}
       {!open && (
         <button
           ref={launcherRef}
@@ -641,26 +648,26 @@ export function ConciergeChatWidget() {
               : undefined
           }
           className={cn(
-            "btn-navy-luminous group fixed z-40 inline-flex h-9 touch-none select-none items-center gap-1.5 rounded-full border-[#d8b75a]/55 pl-1 pr-3 text-surface shadow-[0_10px_24px_rgba(12,26,56,0.34)] transition-shadow duration-200 hover:shadow-[0_14px_30px_rgba(12,26,56,0.44)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-navy",
+            "btn-navy-luminous group fixed z-40 inline-flex h-11 w-11 touch-none select-none items-center justify-center rounded-full border-[#d8b75a]/55 p-0 text-surface shadow-[0_10px_24px_rgba(12,26,56,0.34)] transition-shadow duration-200 hover:shadow-[0_14px_30px_rgba(12,26,56,0.44)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-navy sm:h-9 sm:w-auto sm:gap-1.5 sm:pl-1 sm:pr-3",
             !isMobile && launcherPos
               ? "cursor-grab active:cursor-grabbing"
-              : "bottom-5 right-4 sm:bottom-5 sm:right-5 md:cursor-grab md:active:cursor-grabbing"
+              : "bottom-3.5 right-3.5 sm:bottom-5 sm:right-5 md:cursor-grab md:active:cursor-grabbing"
           )}
         >
-          <span className="badge-gold-luminous flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-navy-deep">
+          <span className="badge-gold-luminous flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-navy-deep sm:h-7 sm:w-7">
             <Sparkles
-              className="h-3.5 w-3.5 transition-transform duration-300 group-hover:rotate-12 group-hover:scale-105"
+              className="h-4 w-4 transition-transform duration-300 group-hover:rotate-12 group-hover:scale-105 sm:h-3.5 sm:w-3.5"
               strokeWidth={2}
               aria-hidden="true"
             />
           </span>
-          <span className="text-[12px] font-bold tracking-[0.02em] text-surface whitespace-nowrap">
+          <span className="hidden text-[12px] font-bold tracking-[0.02em] text-surface whitespace-nowrap sm:inline">
             Concierge
           </span>
           <span
             aria-hidden="true"
             className={cn(
-              "ml-0.5 h-1.5 w-1.5 shrink-0 rounded-full",
+              "hidden ml-0.5 h-1.5 w-1.5 shrink-0 rounded-full sm:inline-block",
               ragOnlyMode ? "bg-amber-400" : "bg-emerald-400"
             )}
           />
@@ -840,31 +847,74 @@ export function ConciergeChatWidget() {
                     {msg.notice && (
                       <div
                         role="status"
-                        className="flex w-full items-start gap-2 rounded-lg border border-amber-300/80 bg-amber-50 px-3.5 py-2.5 text-[12px] leading-relaxed text-amber-950"
+                        className="flex w-full items-start gap-2 rounded-lg border border-gold/45 bg-cream-gold/75 px-3.5 py-2.5 text-[12px] leading-relaxed text-ink"
                       >
-                        <Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-700" strokeWidth={2} aria-hidden="true" />
+                        <Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-gold-text" strokeWidth={2} aria-hidden="true" />
                         <span>{msg.notice}</span>
                       </div>
                     )}
 
-                    <div
-                      className={cn(
-                        "rounded-lg px-4 py-3 text-[13.5px] leading-[1.68]",
-                        isWideLayout ? "max-w-[76%] text-[14px]" : "max-w-[92%]",
-                        msg.role === "user"
-                          ? "btn-navy-luminous text-surface"
-                          : msg.isError
-                            ? "border border-danger/30 bg-danger-bg text-danger"
-                            : "border border-line bg-cream text-ink shadow-[inset_0_1px_0_rgba(255,255,255,0.8)]"
-                      )}
-                    >
-                      <p>{msg.text}</p>
-                      {msg.excerpt && (
-                        <blockquote className="mt-2.5 border-l-2 border-gold bg-surface/85 px-3 py-2 text-[12.5px] leading-relaxed text-navy-deep">
-                          {msg.excerpt}
-                        </blockquote>
-                      )}
-                    </div>
+                    {msg.highlights && msg.highlights.length > 0 ? (
+                      <div
+                        data-testid="concierge-guide-highlight"
+                        className={cn(
+                          "w-full overflow-hidden rounded-xl border border-[#d4ab00]/55 border-l-4 border-l-[#f0c400] bg-gradient-to-br from-cream-gold via-surface to-cream p-3.5 shadow-[0_6px_20px_rgba(217,176,0,0.12)]",
+                          isWideLayout ? "max-w-[84%]" : "max-w-[95%]"
+                        )}
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="badge-gold-luminous inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 font-sans text-[10px] font-bold uppercase tracking-[0.11em] text-[#0e172a]">
+                            <Sparkles className="h-3 w-3" strokeWidth={2.2} aria-hidden="true" />
+                            RAG Summary
+                          </span>
+                          {msg.highlights[0]?.guideTitle && (
+                            <span className="font-sans text-[11px] font-semibold text-navy">
+                              {msg.highlights[0].guideTitle}
+                            </span>
+                          )}
+                        </div>
+
+                        <p className="mt-2 font-sans text-[13px] font-medium leading-[1.55] text-navy-deep">
+                          {msg.text}
+                        </p>
+
+                        <ul className="mt-2.5 space-y-1.5 rounded-lg border border-[#d4ab00]/30 bg-surface/95 px-3 py-2.5 text-[12px] leading-[1.5] text-ink">
+                          {msg.highlights.slice(0, 3).map((item, idx) => (
+                            <li key={`${item.heading}-${idx}`} className="flex items-start gap-2">
+                              <span
+                                className="mt-[0.42em] h-1.5 w-1.5 shrink-0 rounded-full bg-[#f0c400] ring-2 ring-[#f0c400]/25"
+                                aria-hidden="true"
+                              />
+                              <span>
+                                <strong className="font-semibold text-navy-deep">
+                                  {item.heading}:
+                                </strong>{" "}
+                                {item.body}
+                              </span>
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    ) : (
+                      <div
+                        className={cn(
+                          "rounded-xl px-4 py-3 text-[13.5px] leading-[1.68]",
+                          isWideLayout ? "max-w-[76%] text-[14px]" : "max-w-[92%]",
+                          msg.role === "user"
+                            ? "btn-navy-luminous text-[#fdfbf7]"
+                            : msg.isError
+                              ? "border border-danger/30 bg-danger-bg text-danger"
+                              : "border border-line bg-cream text-ink"
+                        )}
+                      >
+                        <p>{msg.text}</p>
+                        {msg.excerpt && (
+                          <blockquote className="mt-2.5 rounded-lg border border-[#d4ab00]/45 border-l-[3.5px] border-l-[#f0c400] bg-cream-gold/70 px-3.5 py-2.5 text-[12.5px] leading-relaxed text-navy-deep">
+                            {msg.excerpt}
+                          </blockquote>
+                        )}
+                      </div>
+                    )}
 
                     {msg.products && msg.products.length > 0 && (
                       <div
@@ -880,7 +930,7 @@ export function ConciergeChatWidget() {
                             <div
                               key={prod.id}
                               className={cn(
-                                "flex border border-line bg-surface p-2.5 shadow-[inset_0_1px_0_rgba(255,255,255,0.9)] transition-colors hover:border-[#c9a43b]/60",
+                                "flex rounded-xl border border-line bg-surface p-2.5 transition-colors hover:border-line-strong",
                                 isWideLayout ? "flex-col gap-2" : "items-center gap-3"
                               )}
                             >
@@ -888,7 +938,7 @@ export function ConciergeChatWidget() {
                                 to={`/product/${prod.id}`}
                                 onClick={() => setOpen(false)}
                                 className={cn(
-                                  "shrink-0 overflow-hidden bg-cream",
+                                  "shrink-0 overflow-hidden rounded-lg bg-cream",
                                   isWideLayout ? "aspect-[4/3] w-full" : ""
                                 )}
                               >
@@ -899,6 +949,7 @@ export function ConciergeChatWidget() {
                                   height={isWideLayout ? 240 : 56}
                                   loading="lazy"
                                   decoding="async"
+                                  referrerPolicy="no-referrer"
                                   className={isWideLayout ? "h-full w-full object-cover" : "h-14 w-14 object-cover"}
                                 />
                               </Link>
@@ -906,7 +957,7 @@ export function ConciergeChatWidget() {
                                 <Link
                                   to={`/product/${prod.id}`}
                                   onClick={() => setOpen(false)}
-                                  className="block truncate font-sans text-[14.5px] font-medium leading-tight text-navy hover:underline"
+                                  className="block truncate font-serif text-[15px] font-medium leading-tight text-navy hover:underline"
                                 >
                                   {prod.name}
                                 </Link>
@@ -1156,7 +1207,7 @@ export function ConciergeChatWidget() {
                   )}
                   <Button
                     type="submit"
-                    variant="gold"
+                    variant="primary"
                     size="icon"
                     disabled={sending || !input.trim()}
                     aria-label="Send message"
@@ -1549,7 +1600,7 @@ export function ConciergeChatWidget() {
                                         ? "border border-line bg-cream text-muted"
                                         : isAdded
                                           ? "border border-line bg-surface text-navy"
-                                          : "btn-gold-luminous text-navy-deep"
+                                          : "border border-navy bg-navy text-[#fdfbf7] hover:bg-navy-deep"
                                     )}
                                   >
                                     {isOutOfStock ? "Sold out" : isAdded ? "Added" : "Add"}

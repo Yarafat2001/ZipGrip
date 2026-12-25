@@ -2,15 +2,14 @@ import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Check, PackagePlus } from "lucide-react";
 import { fetchBundles } from "@/lib/api/client";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { formatMoney } from "@/lib/utils";
 import { useFeatureFlag, useTenant } from "@/features/tenant/TenantContext";
 import { useCart } from "@/features/checkout/CartContext";
 
 /**
- * Multi-tenant feature-flagged Bundles module with CLS-safe loading skeleton,
- * luminous savings pill, luxury card hover elevation, and inline Added feedback.
+ * Multi-tenant feature-flagged Bundles module with quiet unboxed metadata
+ * and restrained ZipGrip Navy primary add-set action.
  */
 export function BundlesSection() {
   const bundlesEnabled = useFeatureFlag("bundles_enabled");
@@ -43,7 +42,7 @@ export function BundlesSection() {
           </div>
           <div className="grid gap-6 md:grid-cols-3">
             {[0, 1, 2].map((i) => (
-              <div key={i} className="overflow-hidden border border-line bg-surface">
+              <div key={i} className="overflow-hidden rounded-xl border border-line bg-surface">
                 <div className="aspect-[16/10] w-full animate-pulse bg-line/60" />
                 <div className="space-y-3 p-6">
                   <div className="h-6 w-2/3 animate-pulse rounded bg-line/70" />
@@ -95,16 +94,16 @@ export function BundlesSection() {
     >
       <div className="mx-auto max-w-[1260px] px-4 sm:px-6">
         <div className="mx-auto mb-10 max-w-2xl text-center">
-          <p className="kicker-editorial text-gold-text">
+          <p className="kicker-editorial text-navy">
             Curated sets · Available in {tenant.regionLabel}
           </p>
           <h2
             id="bundles-heading"
-            className="mt-3 font-sans text-[clamp(2.1rem,4vw,3rem)] font-medium leading-[1.08] tracking-[-0.02em] text-navy"
+            className="mt-2.5 font-serif text-[clamp(2rem,4vw,3rem)] font-medium leading-[1.08] tracking-[-0.02em] text-ink"
           >
             Bundle and save on everyday rituals.
           </h2>
-          <p className="mt-3 text-[15px] leading-[1.75] text-secondary">
+          <p className="mt-3 font-sans text-[15px] leading-[1.7] text-secondary">
             Thoughtful pairings packed together in one parcel.
           </p>
         </div>
@@ -116,7 +115,7 @@ export function BundlesSection() {
             return (
               <article
                 key={bundle.id}
-                className="group flex flex-col overflow-hidden border border-line bg-surface transition-all duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] hover:-translate-y-0.5 hover:border-[#c9a43b]/60 hover:shadow-[0_16px_38px_rgba(14,24,40,0.09)]"
+                className="group flex flex-col overflow-hidden rounded-xl border border-line bg-surface transition-all duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] hover:-translate-y-0.5 hover:border-line-strong"
               >
                 <div className="relative aspect-[16/10] w-full overflow-hidden bg-cream">
                   <img
@@ -126,30 +125,34 @@ export function BundlesSection() {
                     height={600}
                     loading="lazy"
                     decoding="async"
-                    className="h-full w-full object-cover transition-transform duration-500 ease-[cubic-bezier(0.22,1,0.36,1)] group-hover:scale-[1.04]"
+                    referrerPolicy="no-referrer"
+                    className="h-full w-full object-cover transition-transform duration-500 ease-[cubic-bezier(0.22,1,0.36,1)] group-hover:scale-[1.03]"
                   />
-                  <div className="absolute left-3 right-3 top-3 flex items-center justify-between gap-2">
-                    <Badge variant="paper">{bundle.badge}</Badge>
-                    {savings > 0 && (
-                      <Badge variant="gold" className="tabular">
-                        Save {formatMoney(savings, tenant.currencySymbol)}
-                      </Badge>
-                    )}
-                  </div>
                 </div>
                 <div className="flex flex-1 flex-col p-6">
-                  <h3 className="font-sans text-[23px] font-medium leading-[1.2] text-navy">
+                  <p className="flex items-center gap-2 font-sans text-[11.5px] font-medium text-muted">
+                    <span className="font-semibold text-navy">{bundle.badge}</span>
+                    {savings > 0 && (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <span className="tabular">
+                          Save {formatMoney(savings, tenant.currencySymbol)}
+                        </span>
+                      </>
+                    )}
+                  </p>
+                  <h3 className="mt-1.5 font-serif text-[23px] font-medium leading-[1.2] text-ink">
                     {bundle.name}
                   </h3>
-                  <p className="mt-1.5 text-[11px] font-bold uppercase tracking-[0.12em] text-gold-text">
+                  <p className="mt-1 font-sans text-[12px] font-medium text-secondary">
                     {bundle.subtitle}
                   </p>
-                  <p className="mt-3 text-[14px] leading-[1.68] text-secondary">
+                  <p className="mt-2.5 font-sans text-[14px] leading-[1.65] text-secondary">
                     {bundle.description}
                   </p>
                   <div className="mt-auto flex flex-wrap items-center justify-between gap-3 border-t border-line pt-4">
-                    <div className="tabular">
-                      <span className="text-[17px] font-bold text-navy-deep">
+                    <div className="tabular font-sans">
+                      <span className="text-[17px] font-bold text-ink">
                         {formatMoney(bundle.bundlePrice, tenant.currencySymbol)}
                       </span>
                       <span className="ml-2 text-xs text-muted line-through">
@@ -158,9 +161,9 @@ export function BundlesSection() {
                     </div>
                     <Button
                       type="button"
-                      variant={isAdded ? "secondary" : "gold"}
+                      variant={isAdded ? "secondary" : "primary"}
                       size="sm"
-                      className="h-10 px-4 text-[11px] uppercase tracking-[0.08em] sm:h-9"
+                      className="h-10 px-4 text-xs sm:h-9"
                       onClick={() => handleAddBundle(bundle.id, bundle.productIds)}
                       aria-label={`Add set to bag: ${bundle.name}`}
                     >

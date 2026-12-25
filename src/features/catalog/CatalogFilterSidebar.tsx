@@ -124,7 +124,7 @@ export function CatalogFilterSidebar({
               <label
                 key={option.id}
                 className={cn(
-                  "flex min-h-9 cursor-pointer items-center justify-between border px-3 py-1.5 text-xs transition-colors",
+                  "flex min-h-9 cursor-pointer items-center justify-between rounded-lg border px-3 py-1.5 text-xs transition-colors",
                   active
                     ? "border-navy bg-cream font-semibold text-navy"
                     : "border-transparent text-secondary hover:bg-cream/60 hover:text-navy"
@@ -243,10 +243,10 @@ export function CatalogFilterSidebar({
                 data-testid={`filter-finish-${finish.id}`}
                 onClick={() => onToggleFinish(finish.id)}
                 className={cn(
-                  "flex min-h-11 w-full items-center justify-between gap-2.5 border px-3 py-2 text-left text-xs transition-all focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-navy",
+                  "flex min-h-11 w-full items-center justify-between gap-2.5 rounded-lg border px-3 py-2 text-left text-xs transition-all focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-navy",
                   checked
-                    ? "border-[#b88f14] bg-cream shadow-[inset_0_1px_0_rgba(255,255,255,0.9)] text-navy"
-                    : "border-line bg-surface text-ink hover:border-[#c9a43b]/60 hover:bg-cream/55",
+                    ? "border-gold bg-cream-gold/60 text-navy-deep"
+                    : "border-line bg-surface text-ink hover:border-line-strong hover:bg-cream/55",
                   disabled && "cursor-not-allowed opacity-45 hover:border-line hover:bg-surface"
                 )}
               >
@@ -289,7 +289,7 @@ export function CatalogFilterSidebar({
               <label
                 key={preset.id}
                 className={cn(
-                  "tabular flex min-h-9 cursor-pointer items-center gap-2.5 border px-3 py-1.5 text-xs transition-colors",
+                  "tabular flex min-h-9 cursor-pointer items-center gap-2.5 rounded-lg border px-3 py-1.5 text-xs transition-colors",
                   active
                     ? "border-navy bg-cream font-semibold text-navy"
                     : "border-transparent text-secondary hover:bg-cream/60 hover:text-navy"

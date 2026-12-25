@@ -193,10 +193,10 @@ export function GiftWrapSection({
 
           {/* Live cotton stationery preview card */}
           <div
-            className="border border-line-strong bg-[#fffdf7] p-5 sm:p-6"
+            className="rounded-xl border border-line-strong bg-surface p-5 sm:p-6"
             data-testid="gift-card-preview"
           >
-            <div className="border border-gold/55 px-5 py-6 text-center">
+            <div className="rounded-lg border border-gold/55 px-5 py-6 text-center">
               <p className="text-[9px] font-semibold uppercase tracking-[0.22em] text-gold-text">
                 {selectedOption.label}
               </p>
