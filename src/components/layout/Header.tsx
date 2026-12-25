@@ -28,11 +28,20 @@ import { useNotifications } from "@/features/notifications/NotificationContext";
 import { GlobalSearchBar } from "@/features/catalog/GlobalSearchBar";
 import { cn } from "@/lib/utils";
 
+function getUserInitials(name: string): string {
+  return name
+    .trim()
+    .split(/\s+/)
+    .slice(0, 2)
+    .map((part) => part[0]?.toUpperCase() ?? "")
+    .join("");
+}
+
 /**
  * Quiet editorial navigation bar (Direction 1: Dhaka Morning Parcel).
  * - Single-row across 375px, 768px, and 1280px+ without horizontal clipping.
  * - Guests see a single clean "Sign in" link; Notification Bell + unread badge
- *   render exclusively for authenticated users.
+ *   render cleanly beside the Member Profile pill for authenticated users.
  */
 export function Header() {
   const location = useLocation();
@@ -164,7 +173,7 @@ export function Header() {
             ))}
           </nav>
 
-          {/* Right Zone: Search, Theme Switch, Role-Aware Notifications, Auth, Bag */}
+          {/* Right Zone: Search + Theme | Shopping (Wishlist, Bag) + Member Account (Bell, Profile) */}
           <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
             <GlobalSearchBar />
 
@@ -215,117 +224,17 @@ export function Header() {
               </span>
             </button>
 
-            {/* Role-Aware Persistent Notification Bell: strictly hidden for guests */}
-            {user && (
-              <div ref={bellContainerRef} className="relative shrink-0">
-                <button
-                  type="button"
-                  data-testid="notification-bell-btn"
-                  aria-expanded={bellOpen}
-                  aria-haspopup="dialog"
-                  aria-label={
-                    unreadCount > 0
-                      ? `Notifications (${unreadCount} unread)`
-                      : "Notifications"
-                  }
-                  onClick={() => {
-                    const next = !bellOpen;
-                    setBellOpen(next);
-                    if (next && unreadCount > 0) markAllRead();
-                  }}
-                  className="btn-ivory-luminous relative inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-navy transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] hover:-translate-y-[0.5px] active:translate-y-0 active:scale-[0.97] focus-visible:outline-2 focus-visible:outline-navy sm:h-10 sm:w-10"
-                >
-                  <Bell className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" />
-                  {unreadCount > 0 && (
-                    <span
-                      data-testid="notification-unread-badge"
-                      className="tabular absolute -right-0.5 -top-0.5 inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-navy px-1 font-sans text-[10px] font-bold text-[#fdfbf7]"
-                    >
-                      {unreadCount > 9 ? "9+" : unreadCount}
-                    </span>
-                  )}
-                </button>
-
-                {bellOpen && (
-                  <div
-                    role="dialog"
-                    aria-label="Account notifications"
-                    data-testid="notification-popover"
-                    className="absolute right-0 top-[calc(100%+8px)] z-50 w-[min(320px,calc(100vw-1.5rem))] rounded-2xl border border-line-strong bg-surface p-3.5 shadow-[0_18px_42px_rgba(14,24,40,0.14)]"
-                  >
-                    <div className="flex items-center justify-between border-b border-line pb-2.5">
-                      <p className="font-sans text-xs font-semibold text-navy">
-                        Notifications
-                      </p>
-                      {notifications.length > 0 && (
-                        <button
-                          type="button"
-                          onClick={clearNotifications}
-                          className="font-sans text-[11px] font-medium text-secondary hover:text-danger"
-                        >
-                          Clear all
-                        </button>
-                      )}
-                    </div>
-
-                    {notifications.length === 0 ? (
-                      <p className="py-6 text-center font-sans text-xs text-muted">
-                        You are all caught up. Dispatch and bag updates appear here.
-                      </p>
-                    ) : (
-                      <ul className="mt-2.5 max-h-64 space-y-2 overflow-y-auto pr-0.5">
-                        {notifications.slice(0, 8).map((item) => (
-                          <li
-                            key={item.id}
-                            className="rounded-xl border border-line bg-cream/65 px-3 py-2"
-                          >
-                            <p className="font-sans text-[10px] font-semibold uppercase tracking-[0.08em] text-muted">
-                              {item.title}
-                            </p>
-                            <p className="mt-0.5 font-sans text-xs leading-snug text-ink">
-                              {item.message}
-                            </p>
-                          </li>
-                        ))}
-                      </ul>
-                    )}
-                  </div>
-                )}
-              </div>
-            )}
-
-            {/* Auth Control: Single clean "Sign in" link for guests; Profile button when signed in */}
-            {user ? (
-              <button
-                type="button"
-                onClick={() => setProfileModalOpen(true)}
-                data-testid="profile-open-btn"
-                className="btn-ivory-luminous inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full px-3 text-[13px] font-semibold text-navy-deep transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] hover:-translate-y-[0.5px] active:translate-y-0 active:scale-[0.97] focus-visible:outline-2 focus-visible:outline-navy sm:h-10 sm:px-3.5 sm:text-sm"
-                title="View profile & VIP rewards"
-                aria-label={`Open profile and VIP rewards for ${user.fullName}`}
-              >
-                <Crown className="h-3.5 w-3.5 shrink-0 text-navy" strokeWidth={1.8} aria-hidden="true" />
-                <span className="hidden max-w-16 truncate min-[400px]:inline xl:max-w-20">
-                  {user.fullName.split(" ")[0]}
-                </span>
-              </button>
-            ) : (
-              <Link
-                to="/login"
-                state={{ from: location.pathname }}
-                data-testid="auth-open-btn"
-                className="inline-flex h-9 shrink-0 items-center justify-center rounded-full px-2.5 font-sans text-[13.5px] font-semibold whitespace-nowrap text-navy transition-colors hover:bg-cream hover:text-navy-deep focus-visible:outline-2 focus-visible:outline-navy sm:h-10 sm:px-3.5 sm:text-sm"
-              >
-                Sign in
-              </Link>
-            )}
+            <span
+              aria-hidden="true"
+              className="mx-0.5 hidden h-5 w-px shrink-0 bg-line sm:block"
+            />
 
             <button
               type="button"
               onClick={() => setWishlistDrawerOpen(true)}
               data-testid="wishlist-open-btn"
               aria-label={`Wishlist ${wishlistCount}, open saved wishlist`}
-              className="btn-ivory-luminous hidden h-10 shrink-0 items-center justify-center gap-1.5 rounded-full px-3.5 font-sans text-sm font-semibold tracking-[-0.01em] text-navy-deep transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] hover:-translate-y-[0.5px] active:translate-y-0 active:scale-[0.97] focus-visible:outline-2 focus-visible:outline-navy md:inline-flex"
+              className="btn-ivory-luminous hidden h-10 shrink-0 items-center justify-center gap-1.5 rounded-full px-3 font-sans text-sm font-semibold tracking-[-0.01em] text-navy-deep transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] hover:-translate-y-[0.5px] active:translate-y-0 active:scale-[0.97] focus-visible:outline-2 focus-visible:outline-navy md:inline-flex"
             >
               <Heart
                 className={cn(
@@ -351,7 +260,7 @@ export function Header() {
               onClick={() => setDrawerOpen(true)}
               data-testid="bag-open-btn"
               aria-label={`Bag ${totalCount}, open shopping bag`}
-              className="btn-ivory-luminous inline-flex h-9 shrink-0 items-center justify-center gap-1.5 rounded-full px-3 font-sans text-[13.5px] font-semibold tracking-[-0.01em] text-navy-deep transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] hover:-translate-y-[0.5px] active:translate-y-0 active:scale-[0.97] focus-visible:outline-2 focus-visible:outline-navy sm:h-10 sm:gap-2 sm:px-4 sm:text-sm"
+              className="btn-ivory-luminous inline-flex h-9 shrink-0 items-center justify-center gap-1.5 rounded-full px-3 font-sans text-[13.5px] font-semibold tracking-[-0.01em] text-navy-deep transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] hover:-translate-y-[0.5px] active:translate-y-0 active:scale-[0.97] focus-visible:outline-2 focus-visible:outline-navy sm:h-10 sm:gap-2 sm:px-3.5 sm:text-sm"
             >
               <ShoppingBag className="h-4 w-4 shrink-0 text-navy" strokeWidth={1.75} aria-hidden="true" />
               {/* The non-breaking space keeps the visible label ("Bag 0") a contiguous substring of the aria-label. */}
@@ -376,6 +285,136 @@ export function Header() {
                 {totalCount}
               </span>
             </button>
+
+            {/* Member Controls: Notification Bell cleanly paired beside the Member Profile pill */}
+            {user && (
+              <div ref={bellContainerRef} className="relative shrink-0">
+                <button
+                  type="button"
+                  data-testid="notification-bell-btn"
+                  aria-expanded={bellOpen}
+                  aria-haspopup="dialog"
+                  aria-label={
+                    unreadCount > 0
+                      ? `Notifications (${unreadCount} unread)`
+                      : "Notifications"
+                  }
+                  onClick={() => {
+                    const next = !bellOpen;
+                    setBellOpen(next);
+                    if (next && unreadCount > 0) markAllRead();
+                  }}
+                  className={cn(
+                    "btn-ivory-luminous relative inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-navy transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] hover:-translate-y-[0.5px] active:translate-y-0 active:scale-[0.97] focus-visible:outline-2 focus-visible:outline-navy sm:h-10 sm:w-10",
+                    bellOpen && "ring-2 ring-[#f0c400]/65"
+                  )}
+                >
+                  <Bell className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" />
+                  {unreadCount > 0 && (
+                    <span
+                      data-testid="notification-unread-badge"
+                      className="tabular absolute -right-0.5 -top-0.5 inline-flex h-[18px] min-w-[18px] items-center justify-center rounded-full bg-navy px-1 font-sans text-[10px] font-bold text-[#fdfbf7] ring-2 ring-paper"
+                    >
+                      {unreadCount > 9 ? "9+" : unreadCount}
+                    </span>
+                  )}
+                </button>
+
+                {bellOpen && (
+                  <div
+                    role="dialog"
+                    aria-label="Account notifications"
+                    data-testid="notification-popover"
+                    className="absolute right-0 top-[calc(100%+10px)] z-50 w-[min(340px,calc(100vw-1.5rem))] overflow-hidden rounded-2xl border border-line-strong bg-surface shadow-[0_22px_54px_rgba(14,24,40,0.18)] dark:border-[#3d342a] dark:shadow-[0_24px_64px_rgba(4,3,2,0.72)]"
+                  >
+                    <div className="flex items-center justify-between border-b border-line bg-cream/55 px-4 py-3">
+                      <span className="inline-flex items-center gap-2 font-sans text-[13px] font-semibold text-ink">
+                        <Bell className="h-3.5 w-3.5 text-navy" strokeWidth={1.85} aria-hidden="true" />
+                        Notifications
+                        {notifications.length > 0 && (
+                          <span className="tabular rounded-full bg-surface px-2 py-0.5 text-[11px] font-semibold text-secondary">
+                            {notifications.length}
+                          </span>
+                        )}
+                      </span>
+                      {notifications.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={clearNotifications}
+                          className="font-sans text-xs font-medium text-secondary transition-colors hover:text-danger"
+                        >
+                          Clear all
+                        </button>
+                      )}
+                    </div>
+
+                    {notifications.length === 0 ? (
+                      <div className="px-5 py-8 text-center">
+                        <Bell className="mx-auto h-5 w-5 text-muted" strokeWidth={1.6} aria-hidden="true" />
+                        <p className="mt-2 font-sans text-sm font-medium text-ink">
+                          All caught up
+                        </p>
+                        <p className="mt-1 font-sans text-xs leading-relaxed text-secondary">
+                          Dispatch milestones, restock alerts, and bag updates appear here.
+                        </p>
+                      </div>
+                    ) : (
+                      <ul className="scrollbar-refined max-h-72 space-y-2 overflow-y-auto p-3">
+                        {notifications.slice(0, 8).map((item) => (
+                          <li
+                            key={item.id}
+                            className="rounded-xl border border-line bg-cream/55 px-3.5 py-2.5 transition-colors hover:border-line-strong"
+                          >
+                            <p className="font-sans text-[11px] font-semibold uppercase tracking-[0.08em] text-navy">
+                              {item.title}
+                            </p>
+                            <p className="mt-0.5 font-sans text-[13px] leading-snug text-ink">
+                              {item.message}
+                            </p>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Auth Control: Single clean "Sign in" link for guests; Monogram Member Hub button when signed in */}
+            {user ? (
+              <button
+                type="button"
+                onClick={() => setProfileModalOpen(true)}
+                data-testid="profile-open-btn"
+                className="btn-ivory-luminous inline-flex h-9 shrink-0 items-center gap-2 rounded-full pl-1.5 pr-2.5 text-[13px] font-semibold text-navy-deep transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] hover:-translate-y-[0.5px] active:translate-y-0 active:scale-[0.97] focus-visible:outline-2 focus-visible:outline-navy sm:h-10 sm:pl-1.5 sm:pr-3 sm:text-sm"
+                title="Open member profile, dashboard & VIP rewards"
+                aria-label={`Open profile and VIP rewards for ${user.fullName}`}
+              >
+                <span
+                  aria-hidden="true"
+                  className="inline-flex h-6.5 w-6.5 shrink-0 items-center justify-center rounded-full bg-navy font-sans text-[11px] font-bold tracking-[0.02em] text-[#fdfbf7] ring-1 ring-[#f0c400]/55 sm:h-7 sm:w-7"
+                >
+                  {getUserInitials(user.fullName) || "Z"}
+                </span>
+                <span className="hidden max-w-20 truncate min-[420px]:inline">
+                  {user.fullName.split(" ")[0]}
+                </span>
+                <ChevronDown
+                  className="hidden h-3.5 w-3.5 shrink-0 text-muted sm:inline"
+                  strokeWidth={1.9}
+                  aria-hidden="true"
+                />
+              </button>
+            ) : (
+              <Link
+                to="/login"
+                state={{ from: location.pathname }}
+                data-testid="auth-open-btn"
+                className="inline-flex h-9 shrink-0 items-center justify-center rounded-full px-2.5 font-sans text-[13.5px] font-semibold whitespace-nowrap text-navy transition-colors hover:bg-cream hover:text-navy-deep focus-visible:outline-2 focus-visible:outline-navy sm:h-10 sm:px-3.5 sm:text-sm"
+              >
+                Sign in
+              </Link>
+            )}
           </div>
         </div>
       </header>

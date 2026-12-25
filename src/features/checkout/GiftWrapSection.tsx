@@ -39,14 +39,20 @@ export function GiftWrapSection({
 
   return (
     <fieldset
-      className="border border-line bg-surface p-5 sm:p-7"
+      className="rounded-2xl border border-line bg-surface p-5 shadow-[0_8px_28px_rgba(14,24,40,0.04)] sm:p-7"
       data-testid="gift-wrap-section"
     >
-      <legend className="flex items-center gap-2 font-sans text-2xl font-semibold text-navy">
-        <Gift className="h-5 w-5 text-gold-text" strokeWidth={1.6} aria-hidden="true" />
-        4. Luxury gift wrapping
-      </legend>
-      <p className="mt-1 text-xs leading-relaxed text-muted">
+      <legend className="sr-only">4. Luxury gift wrapping</legend>
+      <div className="flex items-center gap-3 border-b border-line pb-4">
+        <span className="tabular inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-navy font-sans text-xs font-bold text-[#fdfbf7]">
+          4
+        </span>
+        <h2 className="inline-flex items-center gap-2 font-serif text-[22px] font-medium leading-tight text-ink">
+          <Gift className="h-5 w-5 text-gold-text" strokeWidth={1.65} aria-hidden="true" />
+          Luxury gift wrapping
+        </h2>
+      </div>
+      <p className="mt-3 text-sm leading-relaxed text-secondary">
         Dress your parcel for someone special — include a personalized cotton message card and
         hide pricing on the packing slip.
       </p>
@@ -59,10 +65,10 @@ export function GiftWrapSection({
               key={option.id}
               data-testid={`gift-option-${option.id}`}
               className={cn(
-                "flex cursor-pointer flex-col border p-4 transition-all duration-200 focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-navy",
+                "flex cursor-pointer flex-col rounded-xl border p-4 transition-all duration-200 focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-navy",
                 active
                   ? "border-navy bg-cream shadow-[0_6px_20px_rgba(23,59,130,0.08)]"
-                  : "border-line-strong bg-surface hover:border-navy/40 hover:bg-cream/50"
+                  : "border-line-strong bg-paper/35 hover:border-navy/40 hover:bg-cream/50"
               )}
             >
               <div className="flex items-start justify-between gap-2">

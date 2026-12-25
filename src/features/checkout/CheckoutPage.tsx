@@ -367,23 +367,31 @@ export function CheckoutPage() {
   };
 
   return (
-    <section className="mx-auto max-w-[1220px] px-4 py-10 sm:px-6 sm:py-12">
+    <section className="mx-auto max-w-[1220px] px-4 py-8 sm:px-6 sm:py-12">
       <p className="kicker-editorial text-gold-text">Checkout</p>
-      <h1 className="mt-2 font-sans text-[clamp(2rem,4vw,2.75rem)] font-semibold leading-[1.1] text-navy">
+      <h1 className="mt-2 font-serif text-[clamp(2rem,4vw,2.75rem)] font-medium leading-[1.1] tracking-[-0.02em] text-ink">
         Delivery, gifting, and payment
       </h1>
-      <p className="mt-1.5 text-sm text-secondary">
+      <p className="mt-1.5 text-sm text-secondary sm:text-[15px]">
         Same-day special-zone dispatch across {tenant.regionLabel}.
       </p>
 
       {/* Not a <form>: PromoCodePanel renders its own form and HTML forbids nested forms. */}
       <div className="mt-8 grid gap-8 lg:grid-cols-[1.22fr_0.78fr]">
         <div className="space-y-6">
-          <fieldset className="border border-line bg-surface p-5 sm:p-7">
-            <legend className="font-sans text-2xl font-semibold text-navy">1. Contact details</legend>
-            <div className="mt-4 space-y-4">
+          <fieldset className="rounded-2xl border border-line bg-surface p-5 shadow-[0_8px_28px_rgba(14,24,40,0.04)] sm:p-7">
+            <legend className="sr-only">1. Contact details</legend>
+            <div className="flex items-center gap-3 border-b border-line pb-4">
+              <span className="tabular inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-navy font-sans text-xs font-bold text-[#fdfbf7]">
+                1
+              </span>
+              <h2 className="font-serif text-[22px] font-medium leading-tight text-ink">
+                Contact details
+              </h2>
+            </div>
+            <div className="mt-5 space-y-4">
               <div>
-                <label htmlFor="checkout-name" className="mb-1.5 block text-xs font-semibold text-navy">
+                <label htmlFor="checkout-name" className="mb-1.5 block text-[13px] font-semibold text-ink">
                   Full name
                 </label>
                 <Input
@@ -394,7 +402,7 @@ export function CheckoutPage() {
                   maxLength={120}
                   aria-invalid={Boolean(fieldErrors.customerName)}
                   aria-describedby="err-name"
-                  className="rounded-none border-line-strong bg-surface"
+                  className="h-10.5 rounded-lg border-line-strong bg-paper/45 focus-visible:bg-surface"
                 />
                 <p id="err-name" className="mt-1 min-h-4 text-xs text-danger">
                   {fieldErrors.customerName ?? ""}
@@ -402,7 +410,7 @@ export function CheckoutPage() {
               </div>
               <div className="grid gap-4 sm:grid-cols-2">
                 <div>
-                  <label htmlFor="checkout-phone" className="mb-1.5 block text-xs font-semibold text-navy">
+                  <label htmlFor="checkout-phone" className="mb-1.5 block text-[13px] font-semibold text-ink">
                     Mobile number
                   </label>
                   <Input
@@ -416,14 +424,14 @@ export function CheckoutPage() {
                     maxLength={32}
                     aria-invalid={Boolean(fieldErrors.customerPhone)}
                     aria-describedby="err-phone"
-                    className="rounded-none border-line-strong bg-surface"
+                    className="h-10.5 rounded-lg border-line-strong bg-paper/45 focus-visible:bg-surface"
                   />
                   <p id="err-phone" className="mt-1 min-h-4 text-xs text-danger">
                     {fieldErrors.customerPhone ?? ""}
                   </p>
                 </div>
                 <div>
-                  <label htmlFor="checkout-email" className="mb-1.5 block text-xs font-semibold text-navy">
+                  <label htmlFor="checkout-email" className="mb-1.5 block text-[13px] font-semibold text-ink">
                     Email address <span className="font-normal text-muted">(optional)</span>
                   </label>
                   <Input
@@ -437,7 +445,7 @@ export function CheckoutPage() {
                     maxLength={256}
                     aria-invalid={Boolean(fieldErrors.customerEmail)}
                     aria-describedby="err-email"
-                    className="rounded-none border-line-strong bg-surface"
+                    className="h-10.5 rounded-lg border-line-strong bg-paper/45 focus-visible:bg-surface"
                   />
                   <p id="err-email" className="mt-1 min-h-4 text-xs text-danger">
                     {fieldErrors.customerEmail ?? ""}
@@ -447,14 +455,22 @@ export function CheckoutPage() {
             </div>
           </fieldset>
 
-          <fieldset className="border border-line bg-surface p-5 sm:p-7">
-            <legend className="font-sans text-2xl font-semibold text-navy">
+          <fieldset className="rounded-2xl border border-line bg-surface p-5 shadow-[0_8px_28px_rgba(14,24,40,0.04)] sm:p-7">
+            <legend className="sr-only">
               2. {tenant.regionLabel} special delivery zone
             </legend>
-            <p className="mt-2 text-xs leading-relaxed text-secondary">
+            <div className="flex items-center gap-3 border-b border-line pb-4">
+              <span className="tabular inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-navy font-sans text-xs font-bold text-[#fdfbf7]">
+                2
+              </span>
+              <h2 className="font-serif text-[22px] font-medium leading-tight text-ink">
+                {tenant.regionLabel} special delivery zone
+              </h2>
+            </div>
+            <p className="mt-3 text-sm leading-relaxed text-secondary">
               Choose your Dhaka City zone for guaranteed same-day dispatch and accurate zone pricing.
             </p>
-            <div className="mt-4 grid gap-2.5 sm:grid-cols-2" data-testid="special-zones-list">
+            <div className="mt-4 grid gap-3 sm:grid-cols-2" data-testid="special-zones-list">
               {activeZones.map((zone) => {
                 const isSelected = selectedZone?.id === zone.id;
                 return (
@@ -462,10 +478,10 @@ export function CheckoutPage() {
                     key={zone.id}
                     data-testid={`zone-option-${zone.id}`}
                     className={cn(
-                      "tabular flex cursor-pointer flex-col justify-between gap-2 border p-3.5 text-sm transition-colors",
+                      "tabular flex cursor-pointer flex-col justify-between gap-2 rounded-xl border p-3.5 text-sm transition-all",
                       isSelected
-                        ? "border-navy bg-cream"
-                        : "border-line-strong bg-surface hover:border-navy/50"
+                        ? "border-navy bg-cream shadow-[0_4px_14px_rgba(14,24,40,0.06)]"
+                        : "border-line-strong bg-paper/35 hover:border-navy/50 hover:bg-cream/40"
                     )}
                   >
                     <div className="flex items-start justify-between gap-2">
@@ -506,11 +522,19 @@ export function CheckoutPage() {
             )}
           </fieldset>
 
-          <fieldset className="border border-line bg-surface p-5 sm:p-7">
-            <legend className="font-sans text-2xl font-semibold text-navy">3. Delivery address</legend>
-            <div className="mt-4 space-y-4">
+          <fieldset className="rounded-2xl border border-line bg-surface p-5 shadow-[0_8px_28px_rgba(14,24,40,0.04)] sm:p-7">
+            <legend className="sr-only">3. Delivery address</legend>
+            <div className="flex items-center gap-3 border-b border-line pb-4">
+              <span className="tabular inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-navy font-sans text-xs font-bold text-[#fdfbf7]">
+                3
+              </span>
+              <h2 className="font-serif text-[22px] font-medium leading-tight text-ink">
+                Delivery address
+              </h2>
+            </div>
+            <div className="mt-5 space-y-4">
               <div>
-                <label htmlFor="checkout-address" className="mb-1.5 block text-xs font-semibold text-navy">
+                <label htmlFor="checkout-address" className="mb-1.5 block text-[13px] font-semibold text-ink">
                   Street address
                 </label>
                 <Input
@@ -522,7 +546,7 @@ export function CheckoutPage() {
                   maxLength={240}
                   aria-invalid={Boolean(fieldErrors.address)}
                   aria-describedby="err-address"
-                  className="rounded-none border-line-strong bg-surface"
+                  className="h-10.5 rounded-lg border-line-strong bg-paper/45 focus-visible:bg-surface"
                 />
                 <p id="err-address" className="mt-1 min-h-4 text-xs text-danger">
                   {fieldErrors.address ?? ""}
@@ -530,7 +554,7 @@ export function CheckoutPage() {
               </div>
               <div className="grid gap-4 sm:grid-cols-2">
                 <div>
-                  <label htmlFor="checkout-area" className="mb-1.5 block text-xs font-semibold text-navy">
+                  <label htmlFor="checkout-area" className="mb-1.5 block text-[13px] font-semibold text-ink">
                     Area or Thana
                   </label>
                   <Input
@@ -542,17 +566,17 @@ export function CheckoutPage() {
                     maxLength={120}
                     aria-invalid={Boolean(fieldErrors.area)}
                     aria-describedby="err-area"
-                    className="rounded-none border-line-strong bg-surface"
+                    className="h-10.5 rounded-lg border-line-strong bg-paper/45 focus-visible:bg-surface"
                   />
                   {selectedZone && selectedZone.areas.length > 0 && (
-                    <div className="mt-1.5 flex flex-wrap gap-1.5">
+                    <div className="mt-2 flex flex-wrap gap-1.5">
                       {selectedZone.areas.map((chip) => (
                         <button
                           key={chip}
                           type="button"
                           onClick={() => setArea(chip)}
                           className={cn(
-                            "rounded-full border px-2 py-0.5 text-[11px] font-medium transition-colors",
+                            "rounded-full border px-2.5 py-0.5 text-xs font-medium transition-colors",
                             area.trim().toLowerCase() === chip.toLowerCase()
                               ? "border-navy bg-navy text-surface"
                               : "border-line-strong bg-cream/60 text-secondary hover:border-navy hover:text-navy"
@@ -568,7 +592,7 @@ export function CheckoutPage() {
                   </p>
                 </div>
                 <div>
-                  <label htmlFor="checkout-district" className="mb-1.5 block text-xs font-semibold text-navy">
+                  <label htmlFor="checkout-district" className="mb-1.5 block text-[13px] font-semibold text-ink">
                     City / District
                   </label>
                   <select
@@ -578,11 +602,11 @@ export function CheckoutPage() {
                     autoComplete="address-level1"
                     aria-invalid={Boolean(fieldErrors.district)}
                     aria-describedby="err-district"
-                    className="flex h-11 w-full border border-line-strong bg-surface px-3 text-sm text-ink focus-visible:outline-2 focus-visible:outline-navy sm:h-10"
+                    className="flex h-10.5 w-full rounded-lg border border-line-strong bg-paper/45 px-3 text-sm text-ink focus-visible:bg-surface focus-visible:outline-2 focus-visible:outline-navy"
                   >
                     <option value={primaryCity}>{primaryCity} City (Active Special Zones)</option>
                   </select>
-                  <p className="mt-1 text-[11px] text-muted">
+                  <p className="mt-1.5 text-xs text-muted">
                     Delivering across active {primaryCity} City zones. Additional cities launching soon.
                   </p>
                   <p id="err-district" className="mt-0.5 min-h-4 text-xs text-danger">
@@ -591,7 +615,7 @@ export function CheckoutPage() {
                 </div>
               </div>
               <div>
-                <label htmlFor="checkout-note" className="mb-1.5 block text-xs font-semibold text-navy">
+                <label htmlFor="checkout-note" className="mb-1.5 block text-[13px] font-semibold text-ink">
                   Delivery instructions <span className="font-normal text-muted">(optional)</span>
                 </label>
                 <textarea
@@ -601,7 +625,7 @@ export function CheckoutPage() {
                   onChange={(e) => setDeliveryNote(e.target.value)}
                   maxLength={500}
                   placeholder="Gate code or preferred window"
-                  className="w-full border border-line-strong bg-surface p-3 text-sm text-ink placeholder:text-muted focus-visible:outline-2 focus-visible:outline-navy"
+                  className="w-full rounded-lg border border-line-strong bg-paper/45 p-3 text-sm text-ink placeholder:text-muted focus-visible:bg-surface focus-visible:outline-2 focus-visible:outline-navy"
                 />
               </div>
             </div>
@@ -616,10 +640,18 @@ export function CheckoutPage() {
             fieldErrors={fieldErrors}
           />
 
-          <fieldset className="border border-line bg-surface p-5 sm:p-7">
-            <legend className="font-sans text-2xl font-semibold text-navy">5. Payment method</legend>
-            <div className="mt-4 space-y-2.5">
-              <label className="flex min-h-11 cursor-pointer items-center gap-3 border border-navy bg-cream p-3.5 text-sm">
+          <fieldset className="rounded-2xl border border-line bg-surface p-5 shadow-[0_8px_28px_rgba(14,24,40,0.04)] sm:p-7">
+            <legend className="sr-only">5. Payment method</legend>
+            <div className="flex items-center gap-3 border-b border-line pb-4">
+              <span className="tabular inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-navy font-sans text-xs font-bold text-[#fdfbf7]">
+                5
+              </span>
+              <h2 className="font-serif text-[22px] font-medium leading-tight text-ink">
+                Payment method
+              </h2>
+            </div>
+            <div className="mt-5 space-y-2.5">
+              <label className="flex min-h-11 cursor-pointer items-center gap-3 rounded-xl border border-navy bg-cream p-3.5 text-sm font-medium text-ink">
                 <input
                   type="radio"
                   name="paymentMethod"
@@ -629,7 +661,7 @@ export function CheckoutPage() {
                 />
                 <span>Cash on Delivery</span>
               </label>
-              <label className="flex min-h-11 cursor-not-allowed items-center gap-3 border border-line p-3.5 text-sm text-muted opacity-70">
+              <label className="flex min-h-11 cursor-not-allowed items-center gap-3 rounded-xl border border-line bg-paper/40 p-3.5 text-sm text-muted opacity-70">
                 <input
                   type="radio"
                   name="paymentMethod"
@@ -641,7 +673,7 @@ export function CheckoutPage() {
                 />
                 <span>bKash (coming soon)</span>
               </label>
-              <label className="flex min-h-11 cursor-not-allowed items-center gap-3 border border-line p-3.5 text-sm text-muted opacity-70">
+              <label className="flex min-h-11 cursor-not-allowed items-center gap-3 rounded-xl border border-line bg-paper/40 p-3.5 text-sm text-muted opacity-70">
                 <input
                   type="radio"
                   name="paymentMethod"
@@ -660,8 +692,8 @@ export function CheckoutPage() {
           </fieldset>
         </div>
 
-        <aside className="h-max border border-line bg-cream p-5 sm:p-7 lg:sticky lg:top-24">
-          <h2 className="font-sans text-2xl font-semibold text-navy">Order summary</h2>
+        <aside className="h-max rounded-2xl border border-line bg-cream p-5 shadow-[0_10px_30px_rgba(14,24,40,0.05)] sm:p-7 lg:sticky lg:top-24">
+          <h2 className="font-serif text-2xl font-medium text-ink">Order summary</h2>
           {selectedZone && (
             <div className="mt-3 rounded-lg border border-line bg-surface px-3 py-2 text-xs text-secondary">
               <p className="font-semibold text-navy">{selectedZone.name}</p>

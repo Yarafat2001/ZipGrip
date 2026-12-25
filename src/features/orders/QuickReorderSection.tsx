@@ -183,8 +183,8 @@ export function QuickReorderSection({
             id={isCompact ? "profile-quick-reorder-heading" : "dashboard-quick-reorder-heading"}
             className={cn(
               isCompact
-                ? "inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-[0.14em] text-muted"
-                : "font-sans text-2xl font-medium tracking-[-0.01em] text-navy sm:text-[28px]"
+                ? "inline-flex items-center gap-1.5 text-xs font-semibold uppercase tracking-[0.12em] text-secondary"
+                : "font-serif text-2xl font-medium tracking-[-0.015em] text-ink sm:text-[28px]"
             )}
           >
             {isCompact && (
@@ -247,7 +247,7 @@ export function QuickReorderSection({
       ) : orders.length === 0 ? (
         <div
           className={cn(
-            "border border-line bg-surface px-4 py-5 text-center",
+            "rounded-2xl border border-line bg-surface px-4 py-5 text-center",
             isCompact ? "mt-3" : "py-10"
           )}
         >
@@ -256,10 +256,10 @@ export function QuickReorderSection({
             strokeWidth={1.5}
             aria-hidden="true"
           />
-          <p className={cn("mt-2 font-sans text-navy", isCompact ? "text-base" : "text-xl")}>
+          <p className={cn("mt-2 font-serif text-ink", isCompact ? "text-lg" : "text-2xl")}>
             No repeat orders yet
           </p>
-          <p className="mx-auto mt-1 max-w-sm text-xs leading-relaxed text-secondary">
+          <p className="mx-auto mt-1 max-w-sm text-sm leading-relaxed text-secondary">
             Once you place an order in {tenant.name}, your favorites will appear here for effortless reordering.
           </p>
           <Button asChild variant="outline" size="sm" className="mt-4" onClick={onNavigate}>
@@ -273,19 +273,19 @@ export function QuickReorderSection({
         /* COMPACT VIEW (inside ProfileModal) */
         <div className="mt-3 space-y-3">
           {/* Top frequently / recently bought items */}
-          <ul className="divide-y divide-line border border-line bg-surface">
+          <ul className="divide-y divide-line overflow-hidden rounded-xl border border-line bg-surface">
             {repeatItems.slice(0, 4).map((item) => {
               const isAdded = Boolean(addedItemIds[item.productId]);
               return (
                 <li
                   key={item.productId}
                   data-testid={`profile-reorder-item-${item.productId}`}
-                  className="flex items-center gap-3 px-3 py-2.5"
+                  className="flex items-center gap-3 px-3.5 py-2.5"
                 >
                   <Link
                     to={`/product/${item.productId}`}
                     onClick={onNavigate}
-                    className="h-11 w-11 shrink-0 overflow-hidden border border-line bg-cream"
+                    className="h-11 w-11 shrink-0 overflow-hidden rounded-lg border border-line bg-cream"
                   >
                     <img
                       src={item.imageUrl}
@@ -344,7 +344,7 @@ export function QuickReorderSection({
 
           {/* Most recent full order one-click repeat */}
           {orders[0] && (
-            <div className="flex flex-wrap items-center justify-between gap-2 border border-line bg-cream/70 px-3 py-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-line bg-cream/70 px-3.5 py-3">
               <div className="min-w-0">
                 <p className="tabular text-[11.5px] font-semibold text-navy">
                   Last order {orders[0].orderNumber}
@@ -390,11 +390,11 @@ export function QuickReorderSection({
                   <article
                     key={item.productId}
                     data-testid={`dashboard-reorder-item-${item.productId}`}
-                    className="group flex flex-col border border-line bg-surface p-3.5 transition-colors hover:border-[#c9a43b]/65"
+                    className="group flex flex-col rounded-2xl border border-line bg-surface p-3.5 transition-all hover:border-[#c9a43b]/65 hover:shadow-[0_10px_28px_rgba(14,24,40,0.06)]"
                   >
                     <Link
                       to={`/product/${item.productId}`}
-                      className="relative aspect-[4/3] w-full overflow-hidden bg-cream"
+                      className="relative aspect-[4/3] w-full overflow-hidden rounded-xl bg-cream"
                     >
                       <img
                         src={item.imageUrl}
@@ -473,7 +473,7 @@ export function QuickReorderSection({
                   <article
                     key={order.orderNumber}
                     data-testid={`dashboard-order-card-${order.orderNumber}`}
-                    className="border border-line bg-surface"
+                    className="overflow-hidden rounded-2xl border border-line bg-surface"
                   >
                     <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line bg-cream/65 px-4 py-3 sm:px-5">
                       <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
@@ -513,7 +513,7 @@ export function QuickReorderSection({
                           >
                             <Link
                               to={`/product/${item.productId}`}
-                              className="h-14 w-14 shrink-0 overflow-hidden border border-line bg-cream"
+                              className="h-14 w-14 shrink-0 overflow-hidden rounded-lg border border-line bg-cream"
                             >
                               <img
                                 src={resolveProductImageUrl({
