@@ -8,9 +8,12 @@ highlight, editorial serif headlines and calm hairline details.
 - **Frontend:** React 19 + TypeScript (strict) + Vite 8 + Tailwind CSS 4, React Router, TanStack Query,
   `openapi-fetch` against the real API, self-hosted fonts, self-hosted WebP media.
 - **Backend:** a single Express 5 server (`server.ts`) that hosts the API and the SPA on the same
-  origin/port - Vite middleware in development, static `dist/` in production. It ships with JWT auth
-  (in-memory access token + HttpOnly refresh cookie), scrypt password hashing, per-tenant data,
-  rate limiting, CSP/security headers, and optional JSON snapshot persistence. No mock API fallbacks.
+  origin/port - Vite middleware in development, static `dist/` in production. It ships with
+  **permanent PostgreSQL persistence** (`db/schema.sql` + `db/postgres.ts`, supporting external
+  PostgreSQL 16/17 via `DATABASE_URL` + `pg.Pool` and zero-config on-disk embedded PostgreSQL via
+  `PGDATA_DIR=./data/pgdata`), Dhaka City special-zone operational routing (`ENABLE_MULTI_HUB=false`
+  by default for Dhaka-only launch), `Idempotency-Key` replay protection, singleflight `ETag`/`304`
+  caching, JWT auth, scrypt password hashing, rate limiting, and CSP/security headers. No mock API fallbacks.
 
 > The original ASP.NET Core 9 backend (Vertical Slice Architecture, EF Core + SQLite) is kept under
 > `backend/` as a reference implementation. It is **not** required to run the storefront; the unified
@@ -82,7 +85,11 @@ not work across replicas).
 | --- | --- | --- |
 | `PORT` / `HOST` | `3000` / `127.0.0.1` | Unified server bind address. Use `HOST=0.0.0.0` only inside containers. |
 | `TRUST_PROXY` | `0` | Set to `1` behind a reverse proxy that sets `X-Forwarded-*`; direct clients cannot spoof their IP for rate limits unless enabled. |
-| `DATA_FILE` | unset (in-memory) | Optional JSON snapshot path persisted across restarts (debounced writes + flush on shutdown). |
+| `DATA_FILE` | unset | Legacy JSON snapshot path (used only when `DATABASE_URL` and `PGDATA_DIR` are unset). |
+| `DATABASE_URL` | unset | Permanent external PostgreSQL 16/17 connection string (`pg.Pool`, e.g. via `docker compose up -d postgres`). |
+| `PGDATA_DIR` | `./data/pgdata` | Permanent on-disk embedded PostgreSQL 17 data directory used automatically when `DATABASE_URL` is unset (`memory` for ephemeral tests). |
+| `PG_POOL_MAX` | `20` | Maximum `pg.Pool` connections when `DATABASE_URL` is configured. |
+| `ENABLE_MULTI_HUB` | `false` | Keeps the storefront focused on Dhaka City special zones; set `true` to enable future multi-city hub switching. |
 | `JWT_SIGNING_KEY` | ephemeral | HMAC key for 15-minute access tokens; set >= 32 chars in production. Refresh tokens are 7-day opaque values stored hashed. |
 | `DEMO_USER_PASSWORD` | `StrongPass123!` (non-prod only) | Seed the `amina@zipgrip.com` demo account with this password. Unset in production disables the demo user. |
 | `ADMIN_EMAIL` / `ADMIN_PASSWORD` | unset | Seed/override an administrator account at startup (recommended for production). |
@@ -270,6 +277,16 @@ Measured against the unified production server (`npm run preview`) on `http://12
 Best practices is 0.96 on both pages because Lighthouse's `inspector-issues` audit reports the
 `style-src 'unsafe-inline'` directive; scripts remain locked to `'self'` plus the pinned hash and all
 LHCI assertions pass with zero console errors.
+
+## Deploy on Render
+
+This repository includes a production-ready Render Blueprint at [`render.yaml`](render.yaml):
+
+1. Open **Render Dashboard → New → Blueprint** and select this GitHub repository (`main` branch).
+2. Render automatically provisions:
+   - **`zipgrip-db`**: Managed PostgreSQL 16 database in the `singapore` region (closest to Dhaka).
+   - **`zipgrip-storefront`**: Unified Node 22 web service (`npm ci --include=dev && npm run build`, `npm start`), bound to `0.0.0.0`, behind `TRUST_PROXY=1`, wired to `zipgrip-db` via internal `DATABASE_URL` + TLS, health-checked at `/health/ready`, with auto-generated `JWT_SIGNING_KEY` and `ADMIN_BOOTSTRAP_TOKEN`.
+3. Optionally configure `ADMIN_EMAIL`, `ADMIN_PASSWORD`, `GEMINI_API_KEY`, `APP_URL`, or OAuth keys in **Render Dashboard → Environment**.
 
 ## Legacy .NET backend
 

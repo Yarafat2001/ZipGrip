@@ -59,7 +59,10 @@ export interface CreateOrderWithGiftRequest {
   area: string;
   district: string;
   deliveryNote: string | null;
+  /** Legacy zone kept for API compatibility; hub zoneId takes precedence when supplied. */
   deliveryZone: "inside_metro" | "outside_metro";
+  /** Active special delivery zone id from GET /api/v1/hub (e.g. dhaka-gulshan-banani). */
+  zoneId?: string | null;
   paymentMethod: "cash_on_delivery" | "bkash" | "card";
   items: { productId: number; quantity: number }[];
   giftWrapStyle: GiftWrapStyle;
@@ -80,6 +83,12 @@ export interface OrderConfirmationWithGiftDto {
   total: number;
   giftWrap: GiftWrapConfirmation | null;
   createdAtUtc: string;
+  deliveryZone?: "inside_metro" | "outside_metro";
+  deliveryZoneId?: string | null;
+  deliveryZoneName?: string | null;
+  hubName?: string | null;
+  estimatedWindow?: string;
+  courierName?: string;
 }
 
 const API_BASE_URL = (
@@ -109,7 +118,8 @@ export async function submitOrderWithGift(
   tenantId: string,
   cartId: string,
   payload: CreateOrderWithGiftRequest,
-  accessToken?: string | null
+  accessToken?: string | null,
+  idempotencyKey?: string | null
 ): Promise<OrderConfirmationWithGiftDto> {
   const headers: Record<string, string> = {
     "X-Tenant-Id": tenantId,
@@ -119,6 +129,9 @@ export async function submitOrderWithGift(
   };
   if (accessToken) {
     headers.Authorization = `Bearer ${accessToken}`;
+  }
+  if (idempotencyKey) {
+    headers["Idempotency-Key"] = idempotencyKey;
   }
   const response = await fetch(`${API_BASE_URL}/api/v1/orders`, {
     method: "POST",

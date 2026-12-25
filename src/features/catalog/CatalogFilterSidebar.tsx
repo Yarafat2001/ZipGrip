@@ -52,7 +52,7 @@ function AccordionSection({
         aria-expanded={open}
         className="flex w-full items-center justify-between gap-2 text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-navy"
       >
-        <span className="inline-flex items-center gap-2 text-[11px] font-semibold uppercase tracking-[0.14em] text-navy">
+        <span className="inline-flex items-center gap-2 text-xs font-semibold uppercase tracking-[0.12em] text-navy">
           {title}
           {activeCount > 0 && (
             <span className="tabular inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-cream-gold px-1 text-[10px] font-bold text-navy-deep">
@@ -124,7 +124,7 @@ export function CatalogFilterSidebar({
               <label
                 key={option.id}
                 className={cn(
-                  "flex min-h-9 cursor-pointer items-center justify-between rounded-lg border px-3 py-1.5 text-xs transition-colors",
+                  "flex min-h-9.5 cursor-pointer items-center justify-between rounded-lg border px-3 py-1.5 text-[13.5px] transition-colors",
                   active
                     ? "border-navy bg-cream font-semibold text-navy"
                     : "border-transparent text-secondary hover:bg-cream/60 hover:text-navy"
@@ -171,7 +171,7 @@ export function CatalogFilterSidebar({
               <li key={mat.id}>
                 <label
                   className={cn(
-                    "flex items-start justify-between gap-2 text-xs transition-colors",
+                    "flex items-start justify-between gap-2 text-[13.5px] transition-colors",
                     disabled
                       ? "cursor-not-allowed opacity-45"
                       : "cursor-pointer hover:text-navy"
@@ -206,10 +206,10 @@ export function CatalogFilterSidebar({
                       >
                         {mat.label}
                       </span>
-                      <span className="block text-[11px] text-muted">{mat.description}</span>
+                      <span className="block text-xs text-muted">{mat.description}</span>
                     </span>
                   </span>
-                  <span className="tabular mt-0.5 shrink-0 text-[11px] text-muted">
+                  <span className="tabular mt-0.5 shrink-0 text-xs text-muted">
                     {count}
                   </span>
                 </label>
@@ -225,7 +225,7 @@ export function CatalogFilterSidebar({
         defaultOpen
         activeCount={filters.finishes.length}
       >
-        <p className="mb-3 text-[11.5px] leading-snug text-secondary">
+        <p className="mb-3 text-xs leading-snug text-secondary">
           Hardware, foil &amp; packaging accent tone. Items marked <span className="tabular font-semibold">0</span> aren&apos;t in this view.
         </p>
         <div className="space-y-2" role="group" aria-label="Filter by gold finish">
@@ -243,7 +243,7 @@ export function CatalogFilterSidebar({
                 data-testid={`filter-finish-${finish.id}`}
                 onClick={() => onToggleFinish(finish.id)}
                 className={cn(
-                  "flex min-h-11 w-full items-center justify-between gap-2.5 rounded-lg border px-3 py-2 text-left text-xs transition-all focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-navy",
+                  "flex min-h-11 w-full items-center justify-between gap-2.5 rounded-lg border px-3 py-2 text-left text-[13.5px] transition-all focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-navy",
                   checked
                     ? "border-gold bg-cream-gold/60 text-navy-deep"
                     : "border-line bg-surface text-ink hover:border-line-strong hover:bg-cream/55",
@@ -262,12 +262,12 @@ export function CatalogFilterSidebar({
                     <span className={cn("block truncate", checked ? "font-semibold text-navy" : "font-semibold text-ink")}>
                       {finish.label}
                     </span>
-                    <span className="block text-[10.5px] leading-tight text-muted">
+                    <span className="block text-xs leading-tight text-muted">
                       {finish.description}
                     </span>
                   </span>
                 </span>
-                <span className="tabular inline-flex shrink-0 items-center gap-1 text-[11px] font-medium text-muted">
+                <span className="tabular inline-flex shrink-0 items-center gap-1 text-xs font-medium text-muted">
                   {checked && <Check className="h-3 w-3 text-navy" strokeWidth={2.5} aria-hidden="true" />}
                   {count}
                 </span>
@@ -289,7 +289,7 @@ export function CatalogFilterSidebar({
               <label
                 key={preset.id}
                 className={cn(
-                  "tabular flex min-h-9 cursor-pointer items-center gap-2.5 rounded-lg border px-3 py-1.5 text-xs transition-colors",
+                  "tabular flex min-h-9.5 cursor-pointer items-center gap-2.5 rounded-lg border px-3 py-1.5 text-[13.5px] transition-colors",
                   active
                     ? "border-navy bg-cream font-semibold text-navy"
                     : "border-transparent text-secondary hover:bg-cream/60 hover:text-navy"

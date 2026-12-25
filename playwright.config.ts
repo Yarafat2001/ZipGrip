@@ -45,6 +45,8 @@ export default defineConfig({
       DEMO_USER_PASSWORD: "StrongPass123!",
       // Local bootstrap is allowed in tests via the explicit flag; never set this in real production.
       ALLOW_ADMIN_BOOTSTRAP: "true",
+      // Isolated embedded PostgreSQL instance per E2E run (keeps ./data/pgdata untouched).
+      PGDATA_DIR: "memory",
     },
   },
 });

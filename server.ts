@@ -1,11 +1,18 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
+import http from "node:http";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import compression from "compression";
 import express from "express";
 import type { NextFunction, Request, Response } from "express";
 import { GoogleGenAI } from "@google/genai";
+import {
+  PostgresStore,
+  type DatabaseHealthStatus,
+  type HydratedPgState,
+  type PgStateSnapshot,
+} from "./db/postgres.ts";
 
 // Load local environment variables from `.env` (Node's built-in loader, no extra dependency).
 // Variables already present in the process environment always take precedence.
@@ -26,6 +33,19 @@ const TRUST_PROXY_HOPS = Math.max(
   Number.parseInt(process.env.TRUST_PROXY ?? "0", 10) || 0
 );
 
+// Operational rollout flag: ZipGrip starts with Dhaka City special-zone delivery only.
+// Set ENABLE_MULTI_HUB=true when additional city hubs launch in future phases.
+const MULTI_HUB_ENABLED = process.env.ENABLE_MULTI_HUB === "true";
+
+// Instance identifier surfaced for multi-node load-balancer tracing & diagnostics.
+const INSTANCE_ID =
+  process.env.INSTANCE_ID?.trim() ||
+  process.env.HOSTNAME?.trim() ||
+  `zipgrip-${process.pid}`;
+
+let serverReady = true;
+let serverShuttingDown = false;
+
 // ---------------------------------------------------------------------------
 // Types (matching openapi/zipgrip.openapi.json & src/lib/api/schema.d.ts)
 // ---------------------------------------------------------------------------
@@ -34,11 +54,38 @@ interface FeatureFlagsDto {
   bundles_enabled: boolean;
   express_delivery_enabled: boolean;
   companion_chat_enabled: boolean;
+  multi_hub_enabled: boolean;
 }
 
 interface DeliveryFeesDto {
   insideMetro: number;
   outsideMetro: number;
+}
+
+interface DeliveryZoneDto {
+  id: string;
+  name: string;
+  areas: string[];
+  deliveryFee: number;
+  etaMinMinutes: number;
+  etaMaxMinutes: number;
+  sameDayCutoff: string;
+  active: boolean;
+  special: boolean;
+}
+
+interface HubDto {
+  id: string;
+  name: string;
+  city: string;
+  regionLabel: string;
+  address: string;
+  timezone: string;
+  operatingHours: string;
+  sameDayCutoff: string;
+  active: boolean;
+  revision: number;
+  zones: DeliveryZoneDto[];
 }
 
 interface TenantConfigDto {
@@ -50,6 +97,7 @@ interface TenantConfigDto {
   announcement: string;
   deliveryFees: DeliveryFeesDto;
   features: FeatureFlagsDto;
+  hub: HubDto;
 }
 
 interface ProductRecord {
@@ -205,6 +253,9 @@ interface OrderRecord {
   stageIndex: number;
   deliveryArea: string;
   deliveryZone: "inside_metro" | "outside_metro";
+  deliveryZoneId?: string | null;
+  deliveryZoneName?: string | null;
+  hubName?: string | null;
   estimatedWindow: string;
   courierName: string;
   items: OrderItemSummary[];
@@ -423,11 +474,140 @@ interface TenantScopedRequest extends Request {
 // Seed Data (mirrors backend/ZipGrip.Api/Data/SeedData.cs)
 // ---------------------------------------------------------------------------
 
+const DHAKA_HUB: HubDto = {
+  id: "hub_dhaka_central",
+  name: "Dhaka Central Hub",
+  city: "Dhaka",
+  regionLabel: "Dhaka City",
+  address: "House 12, Road 5, Gulshan 1, Dhaka 1212",
+  timezone: "Asia/Dhaka",
+  operatingHours: "8:00 AM – 10:00 PM",
+  sameDayCutoff: "18:00",
+  active: true,
+  revision: 1,
+  zones: [
+    {
+      id: "dhaka-gulshan-banani",
+      name: "Gulshan · Banani · Baridhara",
+      areas: ["Gulshan", "Banani", "Baridhara", "Niketan"],
+      deliveryFee: 80,
+      etaMinMinutes: 45,
+      etaMaxMinutes: 90,
+      sameDayCutoff: "18:00",
+      active: true,
+      special: true,
+    },
+    {
+      id: "dhaka-dhanmondi",
+      name: "Dhanmondi · Mohammadpur",
+      areas: ["Dhanmondi", "Lalmatia", "Mohammadpur", "Jigatola"],
+      deliveryFee: 80,
+      etaMinMinutes: 60,
+      etaMaxMinutes: 120,
+      sameDayCutoff: "18:00",
+      active: true,
+      special: true,
+    },
+    {
+      id: "dhaka-mirpur",
+      name: "Mirpur · Kafrul",
+      areas: ["Mirpur", "Pallabi", "Kafrul", "Shewrapara"],
+      deliveryFee: 90,
+      etaMinMinutes: 90,
+      etaMaxMinutes: 150,
+      sameDayCutoff: "17:00",
+      active: true,
+      special: true,
+    },
+    {
+      id: "dhaka-uttara",
+      name: "Uttara · Airport",
+      areas: ["Uttara", "Airport", "Khilkhet", "Nikunja"],
+      deliveryFee: 100,
+      etaMinMinutes: 90,
+      etaMaxMinutes: 150,
+      sameDayCutoff: "17:00",
+      active: true,
+      special: true,
+    },
+    {
+      id: "dhaka-motijheel",
+      name: "Motijheel · Old Dhaka",
+      areas: ["Motijheel", "Dilkusha", "Wari", "Old Dhaka"],
+      deliveryFee: 90,
+      etaMinMinutes: 90,
+      etaMaxMinutes: 150,
+      sameDayCutoff: "16:30",
+      active: true,
+      special: true,
+    },
+    {
+      id: "dhaka-badda",
+      name: "Badda · Rampura",
+      areas: ["Badda", "Rampura", "Khilgaon", "Hatirjheel"],
+      deliveryFee: 90,
+      etaMinMinutes: 60,
+      etaMaxMinutes: 120,
+      sameDayCutoff: "18:00",
+      active: true,
+      special: true,
+    },
+  ],
+};
+
+const CHATTOGRAM_HUB: HubDto = {
+  id: "hub_chattogram_central",
+  name: "Chattogram Central Hub",
+  city: "Chattogram",
+  regionLabel: "Chattogram City",
+  address: "Plot 7, CDA Avenue, Nasirabad, Chattogram 4000",
+  timezone: "Asia/Dhaka",
+  operatingHours: "9:00 AM – 9:00 PM",
+  sameDayCutoff: "17:00",
+  active: true,
+  revision: 1,
+  zones: [
+    {
+      id: "ctg-khulshi",
+      name: "Khulshi · Nasirabad",
+      areas: ["Khulshi", "Nasirabad", "Panchlaish"],
+      deliveryFee: 90,
+      etaMinMinutes: 60,
+      etaMaxMinutes: 120,
+      sameDayCutoff: "17:00",
+      active: true,
+      special: true,
+    },
+    {
+      id: "ctg-agrabad",
+      name: "Agrabad · Halishahar",
+      areas: ["Agrabad", "GEC", "Halishahar"],
+      deliveryFee: 90,
+      etaMinMinutes: 90,
+      etaMaxMinutes: 150,
+      sameDayCutoff: "16:30",
+      active: true,
+      special: true,
+    },
+    {
+      id: "ctg-akbarshah",
+      name: "Akbarshah · Chandgaon",
+      areas: ["Akbarshah", "Chandgaon", "Bahaddarhat"],
+      deliveryFee: 100,
+      etaMinMinutes: 90,
+      etaMaxMinutes: 150,
+      sameDayCutoff: "16:30",
+      active: true,
+      special: true,
+    },
+  ],
+};
+
 const TENANTS: TenantConfigDto[] = [
   {
     id: "zipgrip-dhaka",
     name: "ZipGrip Dhaka",
-    regionLabel: "Dhaka Metro",
+    regionLabel: "Dhaka City",
     currencyCode: "BDT",
     currencySymbol: "৳",
     announcement: "A LITTLE MORE LIFE, IN EVERY LITTLE THING.",
@@ -436,12 +616,14 @@ const TENANTS: TenantConfigDto[] = [
       bundles_enabled: true,
       express_delivery_enabled: true,
       companion_chat_enabled: true,
+      multi_hub_enabled: MULTI_HUB_ENABLED,
     },
+    hub: DHAKA_HUB,
   },
   {
     id: "zipgrip-chattogram",
     name: "ZipGrip Chattogram",
-    regionLabel: "Chattogram Hub",
+    regionLabel: "Chattogram City",
     currencyCode: "BDT",
     currencySymbol: "৳",
     announcement: "A LITTLE MORE LIFE, IN EVERY LITTLE THING — CHATTOGRAM & NATIONWIDE.",
@@ -450,11 +632,23 @@ const TENANTS: TenantConfigDto[] = [
       bundles_enabled: false,
       express_delivery_enabled: false,
       companion_chat_enabled: true,
+      multi_hub_enabled: MULTI_HUB_ENABLED,
     },
+    hub: CHATTOGRAM_HUB,
   },
 ];
 
 const TENANTS_BY_ID = new Map<string, TenantConfigDto>(TENANTS.map((t) => [t.id, t]));
+
+function findActiveHubZone(tenantId: string, zoneId: string): DeliveryZoneDto | null {
+  const hub = TENANTS_BY_ID.get(tenantId)?.hub;
+  if (!hub || !hub.active) return null;
+  return hub.zones.find((zone) => zone.id === zoneId && zone.active) ?? null;
+}
+
+function formatZoneEtaWindow(zone: DeliveryZoneDto): string {
+  return `${zone.etaMinMinutes}–${zone.etaMaxMinutes} minutes (same-day)`;
+}
 
 const CATALOG_ROWS: ReadonlyArray<
   readonly [string, string, string, string, number, string, string]
@@ -955,10 +1149,200 @@ const circleSubscribers = new Map<string, { email: string; tenantId: string; sub
 const reviewRewardKeys = new Set<string>();
 
 // ---------------------------------------------------------------------------
-// Optional Durable State (set DATA_FILE to persist across restarts)
+// Secondary In-Memory Indexes (avoid repeated linear scans on hot routes)
+// ---------------------------------------------------------------------------
+
+const productsByTenant = new Map<string, ProductRecord[]>();
+const productsById = new Map<string, ProductRecord>();
+const productsBySlug = new Map<string, ProductRecord>();
+const bundlesByTenant = new Map<string, BundleRecord[]>();
+const inStockProductIdsByTenant = new Map<string, Set<number>>();
+const ordersByTenant = new Map<string, OrderRecord[]>();
+const ordersByUser = new Map<string, OrderRecord[]>();
+const orderCountByUser = new Map<string, number>();
+const purchasedProductKeys = new Set<string>();
+const priceAlertsByUserTenant = new Map<string, PriceAlertRecord[]>();
+const restockAlertsByProduct = new Map<string, RestockAlertRecord[]>();
+const circleSubscribersByTenant = new Map<string, Set<string>>();
+const reviewSummaryCache = new Map<string, ReturnType<typeof buildReviewSummary>>();
+
+function getTenantProducts(tenantId: string): ProductRecord[] {
+  return productsByTenant.get(tenantId) ?? [];
+}
+
+function getTenantBundles(tenantId: string): BundleRecord[] {
+  return bundlesByTenant.get(tenantId) ?? [];
+}
+
+function getProductById(tenantId: string, productId: number): ProductRecord | undefined {
+  return productsById.get(`${tenantId}:${productId}`);
+}
+
+function getProductBySlug(tenantId: string, slug: string): ProductRecord | undefined {
+  return productsBySlug.get(`${tenantId}:${slug}`);
+}
+
+function getTenantOrders(tenantId: string): OrderRecord[] {
+  return ordersByTenant.get(tenantId) ?? [];
+}
+
+function hasUserPurchasedProduct(tenantId: string, userId: string, productId: number): boolean {
+  return purchasedProductKeys.has(`${tenantId}:${userId}:${productId}`);
+}
+
+function indexOrderCreated(order: OrderRecord): void {
+  const tenantOrders = ordersByTenant.get(order.tenantId) ?? [];
+  tenantOrders.unshift(order);
+  ordersByTenant.set(order.tenantId, tenantOrders);
+
+  if (!order.userId) return;
+  const userKey = `${order.tenantId}:${order.userId}`;
+  const userOrders = ordersByUser.get(userKey) ?? [];
+  userOrders.unshift(order);
+  ordersByUser.set(userKey, userOrders);
+  orderCountByUser.set(order.userId, (orderCountByUser.get(order.userId) ?? 0) + 1);
+  for (const item of order.items) {
+    purchasedProductKeys.add(`${order.tenantId}:${order.userId}:${item.productId}`);
+  }
+}
+
+function indexPriceAlert(record: PriceAlertRecord): void {
+  const bucketKey = `${record.userId}:${record.tenantId}`;
+  const bucket = priceAlertsByUserTenant.get(bucketKey) ?? [];
+  const idx = bucket.findIndex((entry) => entry.id === record.id);
+  if (idx >= 0) bucket[idx] = record;
+  else bucket.push(record);
+  priceAlertsByUserTenant.set(bucketKey, bucket);
+}
+
+function removePriceAlertFromIndex(record: PriceAlertRecord): void {
+  const bucketKey = `${record.userId}:${record.tenantId}`;
+  const bucket = priceAlertsByUserTenant.get(bucketKey);
+  if (!bucket) return;
+  const next = bucket.filter((entry) => entry.id !== record.id);
+  if (next.length > 0) priceAlertsByUserTenant.set(bucketKey, next);
+  else priceAlertsByUserTenant.delete(bucketKey);
+}
+
+function indexRestockAlert(record: RestockAlertRecord): void {
+  const bucketKey = `${record.tenantId}:${record.productId}`;
+  const bucket = restockAlertsByProduct.get(bucketKey) ?? [];
+  const idx = bucket.findIndex((entry) => entry.id === record.id);
+  if (idx >= 0) bucket[idx] = record;
+  else bucket.push(record);
+  restockAlertsByProduct.set(bucketKey, bucket);
+}
+
+function getReviewSummary(key: string) {
+  let summary = reviewSummaryCache.get(key);
+  if (!summary) {
+    summary = buildReviewSummary(reviewsByKey.get(key) ?? []);
+    reviewSummaryCache.set(key, summary);
+  }
+  return summary;
+}
+
+function rebuildSecondaryIndexes(): void {
+  productsByTenant.clear();
+  productsById.clear();
+  productsBySlug.clear();
+  bundlesByTenant.clear();
+  inStockProductIdsByTenant.clear();
+  for (const product of PRODUCTS) {
+    const list = productsByTenant.get(product.tenantId) ?? [];
+    list.push(product);
+    productsByTenant.set(product.tenantId, list);
+    productsById.set(`${product.tenantId}:${product.id}`, product);
+    productsBySlug.set(`${product.tenantId}:${product.slug}`, product);
+    if (product.inStock) {
+      const ids = inStockProductIdsByTenant.get(product.tenantId) ?? new Set<number>();
+      ids.add(product.id);
+      inStockProductIdsByTenant.set(product.tenantId, ids);
+    }
+  }
+  for (const list of productsByTenant.values()) {
+    list.sort((a, b) => a.id - b.id);
+  }
+  for (const bundle of BUNDLES) {
+    const list = bundlesByTenant.get(bundle.tenantId) ?? [];
+    list.push(bundle);
+    bundlesByTenant.set(bundle.tenantId, list);
+  }
+  for (const list of bundlesByTenant.values()) {
+    list.sort((a, b) => a.id.localeCompare(b.id));
+  }
+
+  ordersByTenant.clear();
+  ordersByUser.clear();
+  orderCountByUser.clear();
+  purchasedProductKeys.clear();
+  const allOrders = [...ordersByNumber.values()].sort((a, b) =>
+    b.createdAtUtc.localeCompare(a.createdAtUtc)
+  );
+  for (const order of allOrders) {
+    const list = ordersByTenant.get(order.tenantId) ?? [];
+    list.push(order);
+    ordersByTenant.set(order.tenantId, list);
+    if (order.userId) {
+      const userKey = `${order.tenantId}:${order.userId}`;
+      const userList = ordersByUser.get(userKey) ?? [];
+      userList.push(order);
+      ordersByUser.set(userKey, userList);
+      orderCountByUser.set(order.userId, (orderCountByUser.get(order.userId) ?? 0) + 1);
+      for (const item of order.items) {
+        purchasedProductKeys.add(`${order.tenantId}:${order.userId}:${item.productId}`);
+      }
+    }
+  }
+
+  priceAlertsByUserTenant.clear();
+  for (const record of priceAlertsByKey.values()) indexPriceAlert(record);
+
+  restockAlertsByProduct.clear();
+  for (const record of restockAlertsByKey.values()) indexRestockAlert(record);
+
+  circleSubscribersByTenant.clear();
+  for (const record of circleSubscribers.values()) {
+    const emails = circleSubscribersByTenant.get(record.tenantId) ?? new Set<string>();
+    emails.add(record.email);
+    circleSubscribersByTenant.set(record.tenantId, emails);
+  }
+
+  reviewSummaryCache.clear();
+}
+
+// ---------------------------------------------------------------------------
+// Durable idempotency records (replayed for repeated Idempotency-Key headers)
+// ---------------------------------------------------------------------------
+
+interface IdempotencyEntry {
+  fingerprint: string;
+  state: "pending" | "complete";
+  statusCode?: number;
+  body?: string;
+  contentType?: string;
+  location?: string;
+  createdAtMs: number;
+}
+
+const IDEMPOTENCY_KEY_PATTERN = /^[A-Za-z0-9_.:-]{8,128}$/;
+const IDEMPOTENCY_TTL_MS = 24 * 60 * 60 * 1000;
+const idempotencyStore = new Map<string, IdempotencyEntry>();
+
+// Revision counters invalidate cached public responses immediately after mutations.
+let catalogRevision = 1;
+let reviewRevision = 1;
+let orderRevision = 1;
+let hubRevision = 1;
+
+// ---------------------------------------------------------------------------
+// Permanent PostgreSQL Persistence (with optional DATA_FILE JSON compatibility)
 // ---------------------------------------------------------------------------
 
 const DATA_FILE = process.env.DATA_FILE?.trim() ?? "";
+let pgStore: PostgresStore | null = null;
+let pgPersistInFlight: Promise<void> | null = null;
+let pgPersistQueued = false;
 
 interface PersistedState {
   version: 1;
@@ -976,6 +1360,13 @@ interface PersistedState {
   restockAlerts: Array<[string, RestockAlertRecord]>;
   circleSubscribers: Array<[string, { email: string; tenantId: string; subscribedAtUtc: string }]>;
   reviewRewardKeys: string[];
+  hubOverrides?: Array<{
+    tenantId: string;
+    zoneId: string;
+    active?: boolean;
+    deliveryFee?: number;
+  }>;
+  idempotency?: Array<[string, IdempotencyEntry]>;
   productOverrides: Array<{
     id: number;
     tenantId: string;
@@ -985,61 +1376,103 @@ interface PersistedState {
   }>;
 }
 
+function applyHydratedState(state: Partial<PersistedState> | HydratedPgState): void {
+  const productsLookup = new Map<string, ProductRecord>(
+    PRODUCTS.map((p) => [`${p.tenantId}:${p.id}`, p])
+  );
+
+  for (const u of Array.isArray(state.users) ? state.users : []) {
+    if (!u || typeof u.id !== "string" || typeof u.email !== "string") continue;
+    usersById.set(u.id, u);
+    usersByEmail.set(u.email.toLowerCase(), u);
+  }
+  for (const [k, v] of Array.isArray(state.oauthIdentities) ? state.oauthIdentities : []) {
+    if (typeof k === "string" && typeof v === "string") oauthIdentities.set(k, v);
+  }
+  for (const t of Array.isArray(state.refreshTokens) ? state.refreshTokens : []) {
+    if (t && typeof t.tokenHash === "string") refreshTokensByHash.set(t.tokenHash, t);
+  }
+  for (const [k, v] of Array.isArray(state.carts) ? state.carts : []) {
+    if (typeof k === "string" && Array.isArray(v)) cartsByKey.set(k, v);
+  }
+  for (const [k, v] of Array.isArray(state.userCarts) ? state.userCarts : []) {
+    if (typeof k === "string" && Array.isArray(v)) userCartsByKey.set(k, v);
+  }
+  for (const [k, v] of Array.isArray(state.passwordResetTokens) ? state.passwordResetTokens : []) {
+    if (typeof k === "string" && v && typeof v.userId === "string") {
+      passwordResetTokensByHash.set(k, v);
+    }
+  }
+  for (const o of Array.isArray(state.orders) ? state.orders : []) {
+    if (o && typeof o.orderNumber === "string") ordersByNumber.set(o.orderNumber, o);
+  }
+  for (const [k, v] of Array.isArray(state.reviews) ? state.reviews : []) {
+    if (typeof k === "string" && Array.isArray(v)) reviewsByKey.set(k, v);
+  }
+  for (const [k, v] of Array.isArray(state.loyalty) ? state.loyalty : []) {
+    if (typeof k === "string" && v) loyaltyByUserId.set(k, v);
+  }
+  for (const [k, v] of Array.isArray(state.priceAlerts) ? state.priceAlerts : []) {
+    if (typeof k === "string" && v) priceAlertsByKey.set(k, v);
+  }
+  for (const [k, v] of Array.isArray(state.restockAlerts) ? state.restockAlerts : []) {
+    if (typeof k === "string" && v) restockAlertsByKey.set(k, v);
+  }
+  for (const [k, v] of Array.isArray(state.circleSubscribers) ? state.circleSubscribers : []) {
+    if (typeof k === "string" && v) circleSubscribers.set(k, v);
+  }
+  for (const k of Array.isArray(state.reviewRewardKeys) ? state.reviewRewardKeys : []) {
+    if (typeof k === "string") reviewRewardKeys.add(k);
+  }
+  for (const o of Array.isArray(state.productOverrides) ? state.productOverrides : []) {
+    const product = productsLookup.get(`${o.tenantId}:${o.id}`);
+    if (!product) continue;
+    if (Number.isFinite(o.price) && o.price > 0) product.price = Math.round(o.price);
+    if (typeof o.tag === "string" && o.tag.trim()) product.tag = o.tag.trim();
+    if (typeof o.inStock === "boolean") product.inStock = o.inStock;
+  }
+  for (const override of Array.isArray(state.hubOverrides) ? state.hubOverrides : []) {
+    const hub = override && TENANTS_BY_ID.get(override.tenantId)?.hub;
+    const zone = hub?.zones.find((z) => z.id === override.zoneId);
+    if (!hub || !zone) continue;
+    let changed = false;
+    if (typeof override.active === "boolean" && zone.active !== override.active) {
+      zone.active = override.active;
+      changed = true;
+    }
+    if (
+      Number.isFinite(override.deliveryFee) &&
+      (override.deliveryFee as number) > 0 &&
+      zone.deliveryFee !== Math.round(override.deliveryFee as number)
+    ) {
+      zone.deliveryFee = Math.round(override.deliveryFee as number);
+      changed = true;
+    }
+    if (changed) {
+      hub.revision += 1;
+      hubRevision = Math.max(hubRevision, hub.revision);
+    }
+  }
+  const nowMs = Date.now();
+  for (const entry of Array.isArray(state.idempotency) ? state.idempotency : []) {
+    if (!Array.isArray(entry) || entry.length !== 2) continue;
+    const [key, record] = entry;
+    if (typeof key !== "string" || !record || typeof record !== "object") continue;
+    if (record.state !== "complete" || typeof record.body !== "string") continue;
+    if (!Number.isFinite(record.createdAtMs) || nowMs - record.createdAtMs > IDEMPOTENCY_TTL_MS) {
+      continue;
+    }
+    idempotencyStore.set(key, record);
+  }
+}
+
 function loadPersistedState(): void {
   if (!DATA_FILE || !fs.existsSync(DATA_FILE)) return;
   try {
     const raw = fs.readFileSync(DATA_FILE, "utf-8");
     const state = JSON.parse(raw) as Partial<PersistedState>;
     if (!state || typeof state !== "object") return;
-
-    for (const u of Array.isArray(state.users) ? state.users : []) {
-      if (!u || typeof u.id !== "string" || typeof u.email !== "string") continue;
-      usersById.set(u.id, u);
-      usersByEmail.set(u.email.toLowerCase(), u);
-    }
-    for (const [k, v] of Array.isArray(state.oauthIdentities) ? state.oauthIdentities : []) {
-      if (typeof k === "string" && typeof v === "string") oauthIdentities.set(k, v);
-    }
-    for (const t of Array.isArray(state.refreshTokens) ? state.refreshTokens : []) {
-      if (t && typeof t.tokenHash === "string") refreshTokensByHash.set(t.tokenHash, t);
-    }
-    for (const [k, v] of Array.isArray(state.carts) ? state.carts : []) {
-      if (typeof k === "string" && Array.isArray(v)) cartsByKey.set(k, v);
-    }
-    for (const [k, v] of Array.isArray(state.userCarts) ? state.userCarts : []) {
-      if (typeof k === "string" && Array.isArray(v)) userCartsByKey.set(k, v);
-    }
-    for (const [k, v] of Array.isArray(state.passwordResetTokens) ? state.passwordResetTokens : []) {
-      if (typeof k === "string" && v && typeof v.userId === "string") passwordResetTokensByHash.set(k, v);
-    }
-    for (const o of Array.isArray(state.orders) ? state.orders : []) {
-      if (o && typeof o.orderNumber === "string") ordersByNumber.set(o.orderNumber, o);
-    }
-    for (const [k, v] of Array.isArray(state.reviews) ? state.reviews : []) {
-      if (typeof k === "string" && Array.isArray(v)) reviewsByKey.set(k, v);
-    }
-    for (const [k, v] of Array.isArray(state.loyalty) ? state.loyalty : []) {
-      if (typeof k === "string" && v) loyaltyByUserId.set(k, v);
-    }
-    for (const [k, v] of Array.isArray(state.priceAlerts) ? state.priceAlerts : []) {
-      if (typeof k === "string" && v) priceAlertsByKey.set(k, v);
-    }
-    for (const [k, v] of Array.isArray(state.restockAlerts) ? state.restockAlerts : []) {
-      if (typeof k === "string" && v) restockAlertsByKey.set(k, v);
-    }
-    for (const [k, v] of Array.isArray(state.circleSubscribers) ? state.circleSubscribers : []) {
-      if (typeof k === "string" && v) circleSubscribers.set(k, v);
-    }
-    for (const k of Array.isArray(state.reviewRewardKeys) ? state.reviewRewardKeys : []) {
-      if (typeof k === "string") reviewRewardKeys.add(k);
-    }
-    for (const o of Array.isArray(state.productOverrides) ? state.productOverrides : []) {
-      const product = PRODUCTS.find((p) => p.tenantId === o.tenantId && p.id === o.id);
-      if (!product) continue;
-      if (Number.isFinite(o.price) && o.price > 0) product.price = Math.round(o.price);
-      if (typeof o.tag === "string" && o.tag.trim()) product.tag = o.tag.trim();
-      if (typeof o.inStock === "boolean") product.inStock = o.inStock;
-    }
+    applyHydratedState(state);
     console.log(
       `Loaded persisted state from ${DATA_FILE} (${usersById.size} users, ${ordersByNumber.size} orders).`
     );
@@ -1050,14 +1483,68 @@ function loadPersistedState(): void {
   }
 }
 
+function buildPgSnapshot(): PgStateSnapshot {
+  const nowMs = Date.now();
+  return {
+    tenants: TENANTS,
+    products: PRODUCTS,
+    bundles: BUNDLES,
+    users: [...usersById.values()],
+    oauthIdentities: [...oauthIdentities.entries()],
+    refreshTokens: [...refreshTokensByHash.values()],
+    passwordResetTokens: [...passwordResetTokensByHash.entries()],
+    carts: [...cartsByKey.entries()],
+    userCarts: [...userCartsByKey.entries()],
+    orders: [...ordersByNumber.values()],
+    reviews: [...reviewsByKey.entries()],
+    loyalty: [...loyaltyByUserId.entries()].filter(([userId]) => usersById.has(userId)),
+    reviewRewardKeys: [...reviewRewardKeys],
+    priceAlerts: [...priceAlertsByKey.entries()].filter(([, alert]) => usersById.has(alert.userId)),
+    restockAlerts: [...restockAlertsByKey.entries()],
+    circleSubscribers: [...circleSubscribers.entries()],
+    idempotency: [...idempotencyStore.entries()].filter(
+      ([, entry]) =>
+        entry.state === "complete" &&
+        nowMs - entry.createdAtMs <= IDEMPOTENCY_TTL_MS
+    ),
+  };
+}
+
 let persistTimer: NodeJS.Timeout | null = null;
 let persistDirty = false;
 let lastPersistError = "";
 
+async function flushPostgresNow(): Promise<void> {
+  if (!pgStore) return;
+  if (pgPersistInFlight) {
+    pgPersistQueued = true;
+    await pgPersistInFlight;
+    if (!pgPersistQueued) return;
+  }
+  do {
+    pgPersistQueued = false;
+    const run = pgStore
+      .saveState(buildPgSnapshot())
+      .catch((err) => {
+        const message = err instanceof Error ? err.message : String(err);
+        if (message !== lastPersistError) {
+          lastPersistError = message;
+          console.error(`Failed to persist state to PostgreSQL: ${message}`);
+        }
+      });
+    pgPersistInFlight = run;
+    await run;
+    pgPersistInFlight = null;
+  } while (pgPersistQueued && pgStore);
+}
+
 function persistStateNow(): void {
-  if (!DATA_FILE) return;
   persistTimer = null;
   persistDirty = false;
+  if (pgStore) {
+    void flushPostgresNow();
+  }
+  if (!DATA_FILE) return;
   try {
     const state: PersistedState = {
       version: 1,
@@ -1075,6 +1562,19 @@ function persistStateNow(): void {
       restockAlerts: [...restockAlertsByKey.entries()],
       circleSubscribers: [...circleSubscribers.entries()],
       reviewRewardKeys: [...reviewRewardKeys],
+      hubOverrides: TENANTS.flatMap((tenant) =>
+        tenant.hub.zones.map((zone) => ({
+          tenantId: tenant.id,
+          zoneId: zone.id,
+          active: zone.active,
+          deliveryFee: zone.deliveryFee,
+        }))
+      ),
+      idempotency: [...idempotencyStore.entries()].filter(
+        ([, entry]) =>
+          entry.state === "complete" &&
+          Date.now() - entry.createdAtMs <= IDEMPOTENCY_TTL_MS
+      ),
       productOverrides: PRODUCTS.map((p) => ({
         id: p.id,
         tenantId: p.tenantId,
@@ -1098,14 +1598,12 @@ function persistStateNow(): void {
 }
 
 function schedulePersistState(): void {
-  if (!DATA_FILE) return;
+  if (!DATA_FILE && !pgStore) return;
   persistDirty = true;
   if (persistTimer) return;
-  persistTimer = setTimeout(persistStateNow, 250);
+  persistTimer = setTimeout(persistStateNow, 150);
   persistTimer.unref?.();
 }
-
-loadPersistedState();
 
 // ---------------------------------------------------------------------------
 // OAuth 2.0 State & Provider Configuration
@@ -1774,6 +2272,9 @@ function buildOrderTrackingDto(order: OrderRecord) {
   const giftNote = order.giftWrap
     ? `Packed inside your ${order.giftWrap.label}${order.giftWrap.hidePrices ? " with prices hidden on slip" : ""}.`
     : "Wrapped neatly in unbleached kraft paper at our local hub.";
+  const hubName =
+    order.hubName ?? TENANTS_BY_ID.get(order.tenantId)?.hub.name ?? "ZipGrip city hub";
+  const zoneLabel = order.deliveryZoneName ? `${order.deliveryZoneName} special zone` : null;
 
   const STAGES: ReadonlyArray<{
     key: string;
@@ -1786,7 +2287,9 @@ function buildOrderTrackingDto(order: OrderRecord) {
       key: "confirmed",
       label: "Confirmed",
       description: "Order received & reserved",
-      detail: `Your parcel was reserved at our ${order.tenantId === "zipgrip-chattogram" ? "Chattogram Hub" : "Dhaka Metro Hub"}.`,
+      detail: zoneLabel
+        ? `Your parcel was reserved at ${hubName} for the ${zoneLabel}.`
+        : `Your parcel was reserved at ${hubName}.`,
       offsetMinutes: 0,
     },
     {
@@ -1800,7 +2303,7 @@ function buildOrderTrackingDto(order: OrderRecord) {
       key: "out_for_delivery",
       label: "Out for delivery",
       description: `With ${order.courierName}`,
-      detail: `Dispatched toward ${order.deliveryArea}. Estimated arrival: ${order.estimatedWindow}.`,
+      detail: `Dispatched from ${hubName} toward ${order.deliveryArea}. Estimated arrival: ${order.estimatedWindow}.`,
       offsetMinutes: 150,
     },
     {
@@ -1842,6 +2345,9 @@ function buildOrderTrackingDto(order: OrderRecord) {
     stageIndex: order.stageIndex,
     deliveryArea: order.deliveryArea,
     deliveryZone: order.deliveryZone,
+    deliveryZoneId: order.deliveryZoneId ?? null,
+    deliveryZoneName: order.deliveryZoneName ?? null,
+    hubName,
     estimatedWindow: order.estimatedWindow,
     courierName: order.courierName,
     items: order.items,
@@ -1874,6 +2380,7 @@ function seedRecentOrders(): void {
     };
   };
 
+  const demoUserId = usersById.has("usr_amina") ? "usr_amina" : null;
   const dhakaItems1 = [findProduct("zipgrip-dhaka", 5), findProduct("zipgrip-dhaka", 11)].filter(
     (x): x is OrderItemSummary => Boolean(x)
   );
@@ -1881,11 +2388,14 @@ function seedRecentOrders(): void {
   ordersByNumber.set("ZG-482190", {
     orderNumber: "ZG-482190",
     tenantId: "zipgrip-dhaka",
-    userId: "usr_amina",
+    userId: demoUserId,
     status: "Out for delivery",
     stageIndex: 2,
     deliveryArea: "Gulshan, Dhaka",
     deliveryZone: "inside_metro",
+    deliveryZoneId: "dhaka-gulshan-banani",
+    deliveryZoneName: "Gulshan · Banani · Baridhara",
+    hubName: DHAKA_HUB.name,
     estimatedWindow: "Today by 6:00 PM",
     courierName: "ZipGrip Atelier Courier",
     items: dhakaItems1,
@@ -1912,11 +2422,14 @@ function seedRecentOrders(): void {
   ordersByNumber.set("ZG-481042", {
     orderNumber: "ZG-481042",
     tenantId: "zipgrip-dhaka",
-    userId: "usr_amina",
+    userId: demoUserId,
     status: "Delivered",
     stageIndex: 3,
     deliveryArea: "Banani, Dhaka",
     deliveryZone: "inside_metro",
+    deliveryZoneId: "dhaka-gulshan-banani",
+    deliveryZoneName: "Gulshan · Banani · Baridhara",
+    hubName: DHAKA_HUB.name,
     estimatedWindow: "Delivered",
     courierName: "ZipGrip Atelier Courier",
     items: dhakaItems2,
@@ -1935,11 +2448,14 @@ function seedRecentOrders(): void {
   ordersByNumber.set("ZG-582114", {
     orderNumber: "ZG-582114",
     tenantId: "zipgrip-chattogram",
-    userId: "usr_amina",
+    userId: demoUserId,
     status: "Curating & packing",
     stageIndex: 1,
     deliveryArea: "Khulshi, Chattogram",
     deliveryZone: "inside_metro",
+    deliveryZoneId: "ctg-khulshi",
+    deliveryZoneName: "Khulshi · Nasirabad",
+    hubName: CHATTOGRAM_HUB.name,
     estimatedWindow: "Tomorrow by 4:00 PM",
     courierName: "ZipGrip Chattogram Dispatch",
     items: ctgItems1,
@@ -1959,8 +2475,6 @@ function seedRecentOrders(): void {
     createdAtUtc: new Date(now - 90 * 60_000).toISOString(),
   });
 }
-
-seedRecentOrders();
 
 function seedProductReviews(): void {
   const SEED_REVIEWS: ReadonlyArray<{
@@ -2180,7 +2694,9 @@ function seedProductReviews(): void {
   }
 }
 
-seedProductReviews();
+const TENANT_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
+const CART_ID_PATTERN = /^[A-Za-z0-9_-]{16,64}$/;
+const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 
 // Seed the demo customer account. Locally (non-production) the documented demo credentials always
 // work; in production the account is only seeded when DEMO_USER_PASSWORD is explicitly provided.
@@ -2191,23 +2707,6 @@ const demoSeedPassword =
       ? ""
       : "StrongPass123!";
 
-if (demoSeedPassword && !usersById.has("usr_amina") && !usersByEmail.has("amina@zipgrip.com")) {
-  const demoUser: UserRecord = {
-    id: "usr_amina",
-    fullName: "Amina Rahman",
-    email: "amina@zipgrip.com",
-    role: "customer",
-    passwordHash: hashPassword(demoSeedPassword),
-    createdAtUtc: new Date().toISOString(),
-  };
-  usersById.set(demoUser.id, demoUser);
-  usersByEmail.set(demoUser.email, demoUser);
-}
-
-const TENANT_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
-const CART_ID_PATTERN = /^[A-Za-z0-9_-]{16,64}$/;
-const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
-
 // Optionally seed an administrator account from server-side environment variables.
 const envAdminEmail = process.env.ADMIN_EMAIL?.trim().toLowerCase() ?? "";
 const envAdminPassword = process.env.ADMIN_PASSWORD?.trim() ?? "";
@@ -2215,22 +2714,74 @@ const adminBootstrapToken = process.env.ADMIN_BOOTSTRAP_TOKEN?.trim() ?? "";
 const isAdminBootstrapAllowed = (): boolean =>
   !IS_PRODUCTION || process.env.ALLOW_ADMIN_BOOTSTRAP === "true" || adminBootstrapToken.length >= 16;
 
-if (envAdminEmail && EMAIL_PATTERN.test(envAdminEmail) && envAdminPassword.length >= 8) {
-  const existing = usersByEmail.get(envAdminEmail);
-  if (existing) {
-    existing.role = "admin";
-    existing.passwordHash = hashPassword(envAdminPassword);
-  } else {
-    const adminUser: UserRecord = {
-      id: `usr_admin_${crypto.randomUUID().replace(/-/g, "").slice(0, 12)}`,
-      fullName: "Store Administrator",
-      email: envAdminEmail,
-      role: "admin",
-      passwordHash: hashPassword(envAdminPassword),
+function seedDefaultAccounts(): void {
+  if (demoSeedPassword && !usersById.has("usr_amina") && !usersByEmail.has("amina@zipgrip.com")) {
+    const demoUser: UserRecord = {
+      id: "usr_amina",
+      fullName: "Amina Rahman",
+      email: "amina@zipgrip.com",
+      role: "customer",
+      passwordHash: hashPassword(demoSeedPassword),
       createdAtUtc: new Date().toISOString(),
     };
-    usersById.set(adminUser.id, adminUser);
-    usersByEmail.set(adminUser.email, adminUser);
+    usersById.set(demoUser.id, demoUser);
+    usersByEmail.set(demoUser.email, demoUser);
+  }
+
+  if (envAdminEmail && EMAIL_PATTERN.test(envAdminEmail) && envAdminPassword.length >= 8) {
+    const existing = usersByEmail.get(envAdminEmail);
+    if (existing) {
+      existing.role = "admin";
+      existing.passwordHash = hashPassword(envAdminPassword);
+    } else {
+      const adminUser: UserRecord = {
+        id: `usr_admin_${crypto.randomUUID().replace(/-/g, "").slice(0, 12)}`,
+        fullName: "Store Administrator",
+        email: envAdminEmail,
+        role: "admin",
+        passwordHash: hashPassword(envAdminPassword),
+        createdAtUtc: new Date().toISOString(),
+      };
+      usersById.set(adminUser.id, adminUser);
+      usersByEmail.set(adminUser.email, adminUser);
+    }
+  }
+}
+
+async function initializeDatabaseAndSeeds(): Promise<void> {
+  let hydratedFromPg = false;
+  pgStore = await PostgresStore.connect({
+    rootDir: __dirname,
+    databaseUrl: process.env.DATABASE_URL,
+    pgDataDir: process.env.PGDATA_DIR,
+    databaseDriver: process.env.DATABASE_DRIVER,
+    dataFile: DATA_FILE,
+  });
+
+  if (pgStore) {
+    const hydrated = await pgStore.loadState();
+    if (hydrated.hasPersistedData) {
+      applyHydratedState(hydrated);
+      hydratedFromPg = true;
+      console.log(
+        `Loaded persisted PostgreSQL state (${pgStore.mode}: ${pgStore.locationLabel} — ${usersById.size} users, ${ordersByNumber.size} orders).`
+      );
+    } else {
+      console.log(
+        `PostgreSQL initialized (${pgStore.mode}: ${pgStore.locationLabel}). Seeding initial ZipGrip catalog and Dhaka special zones.`
+      );
+    }
+  } else if (DATA_FILE) {
+    loadPersistedState();
+  }
+
+  seedDefaultAccounts();
+  seedRecentOrders();
+  seedProductReviews();
+  rebuildSecondaryIndexes();
+
+  if (pgStore && (!hydratedFromPg || Boolean(envAdminEmail))) {
+    await flushPostgresNow();
   }
 }
 
@@ -2316,6 +2867,189 @@ function createRateLimiter(maxPerMinute: number) {
 // Express Application
 // ---------------------------------------------------------------------------
 
+// ---------------------------------------------------------------------------
+// Response Caching, Singleflight, Timing & Idempotency Helpers
+// ---------------------------------------------------------------------------
+
+interface PublicCacheEntry {
+  revision: string;
+  etag: string;
+  json: string;
+}
+
+const publicResponseCache = new Map<string, PublicCacheEntry>();
+const publicResponseInFlight = new Map<string, Promise<PublicCacheEntry>>();
+
+async function sendCachedJson(
+  req: Request,
+  res: Response,
+  options: {
+    key: string;
+    revision: string | number;
+    cacheControl?: string;
+    build: () => unknown;
+  }
+): Promise<void> {
+  const revision = String(options.revision);
+  const versionedKey = `${options.key}@${revision}`;
+  let entry = publicResponseCache.get(versionedKey);
+  let cacheStatus = "HIT";
+
+  if (!entry) {
+    cacheStatus = "MISS";
+    let inFlight = publicResponseInFlight.get(versionedKey);
+    if (!inFlight) {
+      inFlight = Promise.resolve()
+        .then(() => {
+          const json = JSON.stringify(options.build());
+          const etag = `"${crypto.createHash("sha1").update(json).digest("base64url")}"`;
+          return { revision, etag, json };
+        })
+        .finally(() => {
+          publicResponseInFlight.delete(versionedKey);
+        });
+      publicResponseInFlight.set(versionedKey, inFlight);
+    }
+    entry = await inFlight;
+    const prefix = `${options.key}@`;
+    for (const existingKey of publicResponseCache.keys()) {
+      if (existingKey.startsWith(prefix) && existingKey !== versionedKey) {
+        publicResponseCache.delete(existingKey);
+      }
+    }
+    publicResponseCache.set(versionedKey, entry);
+    if (publicResponseCache.size > 512) {
+      const oldest = publicResponseCache.keys().next().value;
+      if (oldest) publicResponseCache.delete(oldest);
+    }
+  }
+
+  res.setHeader("ETag", entry.etag);
+  res.setHeader("Cache-Control", options.cacheControl ?? "public, max-age=0, must-revalidate");
+  res.setHeader("Vary", "X-Tenant-Id, Accept-Encoding");
+  res.setHeader("X-ZipGrip-Cache", cacheStatus);
+
+  const ifNoneMatch = req.headers["if-none-match"];
+  const incoming = Array.isArray(ifNoneMatch) ? ifNoneMatch.join(",") : (ifNoneMatch ?? "");
+  const candidates = incoming.split(",").map((value) => value.trim());
+  if (candidates.includes(entry.etag) || candidates.includes("*")) {
+    res.status(304).end();
+    return;
+  }
+  res.type("application/json").send(entry.json);
+}
+
+function canonicalJson(value: unknown): string {
+  if (value === null || typeof value !== "object") return JSON.stringify(value) ?? "null";
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`;
+  const record = value as Record<string, unknown>;
+  return `{${Object.keys(record)
+    .sort()
+    .map((key) => `${JSON.stringify(key)}:${canonicalJson(record[key])}`)
+    .join(",")}}`;
+}
+
+function pruneIdempotencyStore(): void {
+  const nowMs = Date.now();
+  for (const [key, entry] of idempotencyStore) {
+    const expired = nowMs - entry.createdAtMs > IDEMPOTENCY_TTL_MS;
+    const stalePending = entry.state === "pending" && nowMs - entry.createdAtMs > 60_000;
+    if (expired || stalePending) idempotencyStore.delete(key);
+  }
+}
+
+/**
+ * Reusable Idempotency-Key support for mutation routes. Replays a completed 2xx response,
+ * rejects payload reuse with 409, and blocks concurrent duplicates while the first is in flight.
+ */
+function idempotencyMiddleware(scope: string) {
+  return (req: Request, res: Response, next: NextFunction) => {
+    const rawHeader = req.headers["idempotency-key"];
+    const key = (Array.isArray(rawHeader) ? rawHeader[0] : rawHeader)?.trim() ?? "";
+    if (!key) {
+      next();
+      return;
+    }
+    if (!IDEMPOTENCY_KEY_PATTERN.test(key)) {
+      sendProblem(
+        res,
+        400,
+        "Invalid idempotency key",
+        "The Idempotency-Key header must be 8–128 URL-safe characters."
+      );
+      return;
+    }
+
+    const tenantId = (req as TenantScopedRequest).tenantId ?? "";
+    const storeKey = `${scope}:${tenantId}:${key}`;
+    const fingerprint = crypto
+      .createHash("sha256")
+      .update(`${req.method} ${req.originalUrl} ${tenantId} ${canonicalJson(req.body ?? {})}`)
+      .digest("hex");
+
+    pruneIdempotencyStore();
+    const existing = idempotencyStore.get(storeKey);
+    if (existing) {
+      if (existing.fingerprint !== fingerprint) {
+        sendProblem(
+          res,
+          409,
+          "Idempotency key reused",
+          "This Idempotency-Key was already used for a different request payload.",
+          "https://tools.ietf.org/html/rfc9110#section-15.5.10"
+        );
+        return;
+      }
+      if (existing.state === "pending") {
+        res.setHeader("Retry-After", "1");
+        sendProblem(
+          res,
+          409,
+          "Request in progress",
+          "A request with this Idempotency-Key is already being processed. Retry shortly.",
+          "https://tools.ietf.org/html/rfc9110#section-15.5.10"
+        );
+        return;
+      }
+      res.setHeader("Idempotency-Replayed", "true");
+      res.setHeader("Cache-Control", "no-store");
+      if (existing.location) res.setHeader("Location", existing.location);
+      res.status(existing.statusCode ?? 200).type(existing.contentType ?? "application/json").send(existing.body ?? "");
+      return;
+    }
+
+    const entry: IdempotencyEntry = { fingerprint, state: "pending", createdAtMs: Date.now() };
+    if (idempotencyStore.size >= 5000) {
+      const oldestKey = idempotencyStore.keys().next().value;
+      if (oldestKey) idempotencyStore.delete(oldestKey);
+    }
+    idempotencyStore.set(storeKey, entry);
+    res.once("close", () => {
+      if (entry.state === "pending" && !res.writableEnded) {
+        idempotencyStore.delete(storeKey);
+      }
+    });
+    const originalSend = res.send.bind(res);
+    res.send = ((body?: unknown) => {
+      const statusCode = res.statusCode;
+      if (statusCode >= 200 && statusCode < 300) {
+        entry.state = "complete";
+        entry.statusCode = statusCode;
+        entry.body = typeof body === "string" ? body : JSON.stringify(body ?? "");
+        const contentType = res.getHeader("Content-Type");
+        entry.contentType = typeof contentType === "string" ? contentType : "application/json";
+        const location = res.getHeader("Location");
+        if (typeof location === "string") entry.location = location;
+        entry.createdAtMs = Date.now();
+      } else {
+        idempotencyStore.delete(storeKey);
+      }
+      return originalSend(body);
+    }) as typeof res.send;
+    next();
+  };
+}
+
 const app = express();
 if (TRUST_PROXY_HOPS > 0) {
   app.set("trust proxy", TRUST_PROXY_HOPS);
@@ -2325,6 +3059,26 @@ app.disable("x-powered-by");
 // Images and WebP assets are already compressed and are skipped by the middleware's content-type filter.
 app.use(compression({ threshold: 1024 }));
 app.use(express.json({ limit: "256kb" }));
+app.use((req, res, next) => {
+  const startedAt = process.hrtime.bigint();
+  const incomingReqId = req.headers["x-request-id"];
+  const requestId =
+    typeof incomingReqId === "string" && /^[A-Za-z0-9_.:-]{6,128}$/.test(incomingReqId.trim())
+      ? incomingReqId.trim()
+      : crypto.randomUUID();
+  res.setHeader("X-Request-Id", requestId);
+  res.setHeader("X-Instance-Id", INSTANCE_ID);
+
+  const originalWriteHead = res.writeHead.bind(res) as (...args: unknown[]) => Response;
+  res.writeHead = ((...args: unknown[]) => {
+    if (!res.headersSent) {
+      const durationMs = Number(process.hrtime.bigint() - startedAt) / 1e6;
+      res.setHeader("Server-Timing", `app;dur=${durationMs.toFixed(2)}`);
+    }
+    return originalWriteHead(...args);
+  }) as typeof res.writeHead;
+  next();
+});
 
 // Baseline security headers on every response (API, static assets and HTML).
 app.use((_req, res, next) => {
@@ -2336,31 +3090,82 @@ app.use((_req, res, next) => {
   next();
 });
 
-// Persist state after any mutating API request when DATA_FILE is configured.
-app.use("/api", (req, _res, next) => {
+// Persist state after mutating API responses complete (PostgreSQL / DATA_FILE).
+app.use("/api", (req, res, next) => {
   if (req.method !== "GET" && req.method !== "HEAD" && req.method !== "OPTIONS") {
-    schedulePersistState();
+    res.on("finish", () => {
+      if (res.statusCode >= 200 && res.statusCode < 400) {
+        schedulePersistState();
+      }
+    });
   }
   next();
 });
 
-// Health endpoints
+// Health endpoints (load-balancer liveness + live PostgreSQL readiness probes)
 app.get("/health/live", (_req, res) => {
-  res.json({ status: "ok" });
+  res.setHeader("Cache-Control", "no-store");
+  res.json({
+    status: "ok",
+    instanceId: INSTANCE_ID,
+    uptimeSeconds: Math.round(process.uptime()),
+  });
 });
 
-app.get("/health/ready", (_req, res) => {
-  res.json({ status: "ok" });
+app.get("/health/ready", async (_req, res) => {
+  res.setHeader("Cache-Control", "no-store");
+  if (!serverReady || serverShuttingDown) {
+    res.status(503).json({
+      status: "draining",
+      instanceId: INSTANCE_ID,
+    });
+    return;
+  }
+
+  let database: DatabaseHealthStatus = {
+    enabled: false,
+    engine: "memory",
+    mode: "disabled",
+    status: "ok",
+    latencyMs: 0,
+  };
+  if (pgStore) {
+    database = await pgStore.checkHealth();
+    if (database.status !== "ok") {
+      res.status(503).json({
+        status: "degraded",
+        instanceId: INSTANCE_ID,
+        database,
+      });
+      return;
+    }
+  }
+
+  const dhakaZones = DHAKA_HUB.zones.filter((z) => z.active).length;
+  res.json({
+    status: "ok",
+    instanceId: INSTANCE_ID,
+    primaryCity: DHAKA_HUB.city,
+    activeZones: dhakaZones,
+    multiHubEnabled: MULTI_HUB_ENABLED,
+    catalogCount: getTenantProducts("zipgrip-dhaka").length,
+    uptimeSeconds: Math.round(process.uptime()),
+    database,
+  });
 });
 
 // Tenants (tenant-agnostic listing + route-scoped config)
-app.get("/api/v1/tenants", (_req, res) => {
-  const ordered = [...TENANTS].sort((a, b) => {
-    if (a.id === "zipgrip-dhaka") return -1;
-    if (b.id === "zipgrip-dhaka") return 1;
-    return a.name.localeCompare(b.name);
+app.get("/api/v1/tenants", (req, res) => {
+  void sendCachedJson(req, res, {
+    key: "tenants",
+    revision: hubRevision,
+    build: () =>
+      [...TENANTS].sort((a, b) => {
+        if (a.id === "zipgrip-dhaka") return -1;
+        if (b.id === "zipgrip-dhaka") return 1;
+        return a.name.localeCompare(b.name);
+      }),
   });
-  res.json(ordered);
 });
 
 function paramString(value: string | string[] | undefined): string {
@@ -2385,7 +3190,11 @@ app.get("/api/v1/tenants/:tenantId/config", (req, res) => {
     );
     return;
   }
-  res.json(tenant);
+  void sendCachedJson(req, res, {
+    key: `tenant-config:${tenantId}`,
+    revision: `${hubRevision}:${catalogRevision}`,
+    build: () => tenant,
+  });
 });
 
 // Tenant resolution middleware for all remaining /api/v1/* routes
@@ -2419,6 +3228,17 @@ app.use("/api/v1", (req: TenantScopedRequest, res: Response, next: NextFunction)
   next();
 });
 
+// Active hub and special delivery zones for the resolved tenant storefront.
+app.get("/api/v1/hub", (req: TenantScopedRequest, res: Response) => {
+  const tenantId = req.tenantId!;
+  const tenant = TENANTS_BY_ID.get(tenantId)!;
+  void sendCachedJson(req, res, {
+    key: `hub:${tenantId}`,
+    revision: `${hubRevision}:${tenant.hub.revision}`,
+    build: () => tenant.hub,
+  });
+});
+
 // ---------------------------------------------------------------------------
 // Catalog Routes
 // ---------------------------------------------------------------------------
@@ -2444,7 +3264,7 @@ app.get("/api/v1/products", (req: TenantScopedRequest, res: Response) => {
   const subcategory = typeof req.query.subcategory === "string" ? req.query.subcategory.trim() : "";
   const search = typeof req.query.search === "string" ? req.query.search.trim().toLowerCase() : "";
 
-  let items = PRODUCTS.filter((p) => p.tenantId === tenantId);
+  let items = getTenantProducts(tenantId);
 
   if (category && category.toLowerCase() !== "all") {
     const catLower = category.toLowerCase();
@@ -2463,7 +3283,15 @@ app.get("/api/v1/products", (req: TenantScopedRequest, res: Response) => {
     );
   }
 
-  items.sort((a, b) => a.id - b.id);
+  const filtered = category || subcategory || search;
+  if (!filtered) {
+    void sendCachedJson(req, res, {
+      key: `products:${tenantId}`,
+      revision: catalogRevision,
+      build: () => items.map(toProductDto),
+    });
+    return;
+  }
   res.json(items.map(toProductDto));
 });
 
@@ -2481,7 +3309,7 @@ app.get("/api/v1/products/:productId", (req: TenantScopedRequest, res: Response)
     return;
   }
   const productId = Number.parseInt(rawId, 10);
-  const product = PRODUCTS.find((p) => p.tenantId === tenantId && p.id === productId);
+  const product = getProductById(tenantId, productId);
   if (!product) {
     sendProblem(
       res,
@@ -2492,7 +3320,11 @@ app.get("/api/v1/products/:productId", (req: TenantScopedRequest, res: Response)
     );
     return;
   }
-  res.json(toProductDto(product));
+  void sendCachedJson(req, res, {
+    key: `product:${tenantId}:${productId}`,
+    revision: catalogRevision,
+    build: () => toProductDto(product),
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -2553,7 +3385,7 @@ app.get("/api/v1/products/:productId/reviews", reviewReadLimiter, (req: TenantSc
     return;
   }
   const productId = Number.parseInt(rawId, 10);
-  const product = PRODUCTS.find((p) => p.tenantId === tenantId && p.id === productId);
+  const product = getProductById(tenantId, productId);
   if (!product) {
     sendProblem(
       res,
@@ -2565,16 +3397,27 @@ app.get("/api/v1/products/:productId/reviews", reviewReadLimiter, (req: TenantSc
     return;
   }
 
-  const list = [...(reviewsByKey.get(`${tenantId}:${productId}`) ?? [])].sort((a, b) =>
-    b.createdAtUtc.localeCompare(a.createdAtUtc)
-  );
-  res.json({
-    summary: buildReviewSummary(list),
-    reviews: list.map(toReviewDto),
+  void sendCachedJson(req, res, {
+    key: `reviews:${tenantId}:${productId}`,
+    revision: reviewRevision,
+    build: () => {
+      const key = `${tenantId}:${productId}`;
+      const list = [...(reviewsByKey.get(key) ?? [])].sort((a, b) =>
+        b.createdAtUtc.localeCompare(a.createdAtUtc)
+      );
+      return {
+        summary: getReviewSummary(key),
+        reviews: list.map(toReviewDto),
+      };
+    },
   });
 });
 
-app.post("/api/v1/products/:productId/reviews", reviewWriteLimiter, (req: TenantScopedRequest, res: Response) => {
+app.post(
+  "/api/v1/products/:productId/reviews",
+  reviewWriteLimiter,
+  idempotencyMiddleware("reviews"),
+  (req: TenantScopedRequest, res: Response) => {
   const tenantId = req.tenantId!;
   const rawId = paramString(req.params.productId);
   if (!/^\d+$/.test(rawId)) {
@@ -2588,7 +3431,7 @@ app.post("/api/v1/products/:productId/reviews", reviewWriteLimiter, (req: Tenant
     return;
   }
   const productId = Number.parseInt(rawId, 10);
-  const product = PRODUCTS.find((p) => p.tenantId === tenantId && p.id === productId);
+  const product = getProductById(tenantId, productId);
   if (!product) {
     sendProblem(
       res,
@@ -2632,12 +3475,7 @@ app.post("/api/v1/products/:productId/reviews", reviewWriteLimiter, (req: Tenant
 
   const reviewer = getOptionalBearerUser(req);
   const verifiedPurchase = reviewer
-    ? [...ordersByNumber.values()].some(
-        (o) =>
-          o.tenantId === tenantId &&
-          o.userId === reviewer.id &&
-          o.items.some((item) => item.productId === productId)
-      )
+    ? hasUserPurchasedProduct(tenantId, reviewer.id, productId)
     : false;
 
   const key = `${tenantId}:${productId}`;
@@ -2666,12 +3504,16 @@ app.post("/api/v1/products/:productId/reviews", reviewWriteLimiter, (req: Tenant
 
   const next = [created, ...current].slice(0, MAX_REVIEWS_PER_PRODUCT);
   reviewsByKey.set(key, next);
+  const summary = buildReviewSummary(next);
+  reviewSummaryCache.set(key, summary);
+  reviewRevision += 1;
 
   res.status(201).json({
     review: toReviewDto(created),
-    summary: buildReviewSummary(next),
+    summary,
   });
-});
+  }
+);
 
 app.get("/api/v1/bundles", (req: TenantScopedRequest, res: Response) => {
   const tenantId = req.tenantId!;
@@ -2686,20 +3528,22 @@ app.get("/api/v1/bundles", (req: TenantScopedRequest, res: Response) => {
     );
     return;
   }
-  const bundles = BUNDLES.filter((b) => b.tenantId === tenantId)
-    .sort((a, b) => a.id.localeCompare(b.id))
-    .map((b) => ({
-      id: b.id,
-      name: b.name,
-      subtitle: b.subtitle,
-      description: b.description,
-      imageUrl: b.imageUrl,
-      productIds: b.productIds,
-      bundlePrice: b.bundlePrice,
-      compareAtPrice: b.compareAtPrice,
-      badge: b.badge,
-    }));
-  res.json(bundles);
+  void sendCachedJson(req, res, {
+    key: `bundles:${tenantId}`,
+    revision: catalogRevision,
+    build: () =>
+      getTenantBundles(tenantId).map((b) => ({
+        id: b.id,
+        name: b.name,
+        subtitle: b.subtitle,
+        description: b.description,
+        imageUrl: b.imageUrl,
+        productIds: b.productIds,
+        bundlePrice: b.bundlePrice,
+        compareAtPrice: b.compareAtPrice,
+        badge: b.badge,
+      })),
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -2766,9 +3610,7 @@ function validateCartItemsBody(
     lines.push({ productId, quantity });
   }
 
-  const availableIds = new Set(
-    PRODUCTS.filter((p) => p.tenantId === tenantId && p.inStock).map((p) => p.id)
-  );
+  const availableIds = inStockProductIdsByTenant.get(tenantId) ?? new Set<number>();
   if (lines.some((line) => !availableIds.has(line.productId))) {
     sendProblem(
       res,
@@ -2829,7 +3671,11 @@ app.put("/api/v1/cart", cartLimiter, (req: TenantScopedRequest, res: Response) =
   res.json({ items: lines });
 });
 
-app.post("/api/v1/cart/merge", cartLimiter, (req: TenantScopedRequest, res: Response) => {
+app.post(
+  "/api/v1/cart/merge",
+  cartLimiter,
+  idempotencyMiddleware("cart-merge"),
+  (req: TenantScopedRequest, res: Response) => {
   const user = requireBearerUser(req, res);
   if (!user) return;
   const cartId = getValidCartId(req);
@@ -2903,8 +3749,13 @@ function generateOrderNumber(): string {
   return `ZG-${crypto.randomInt(100000, 1000000)}-${Date.now().toString().slice(-3)}`;
 }
 
-app.get("/api/v1/coupons", checkoutLimiter, (_req: TenantScopedRequest, res: Response) => {
-  res.json({ coupons: PROMO_CODES });
+app.get("/api/v1/coupons", checkoutLimiter, (req: TenantScopedRequest, res: Response) => {
+  const tenantId = req.tenantId!;
+  void sendCachedJson(req, res, {
+    key: `coupons:${tenantId}`,
+    revision: hubRevision,
+    build: () => ({ coupons: PROMO_CODES }),
+  });
 });
 
 app.post("/api/v1/coupons/validate", checkoutLimiter, (req: TenantScopedRequest, res: Response) => {
@@ -2912,18 +3763,29 @@ app.post("/api/v1/coupons/validate", checkoutLimiter, (req: TenantScopedRequest,
   const tenant = TENANTS_BY_ID.get(tenantId)!;
   const body = (req.body ?? {}) as Record<string, unknown>;
   const rawCode = typeof body.code === "string" ? body.code : "";
-  const deliveryZone =
-    body.deliveryZone === "outside_metro" ? "outside_metro" : "inside_metro";
-  const deliveryFee =
-    deliveryZone === "outside_metro"
-      ? tenant.deliveryFees.outsideMetro
-      : tenant.deliveryFees.insideMetro;
+
+  const rawZoneId = typeof body.zoneId === "string" ? body.zoneId.trim() : "";
+  let deliveryFee: number;
+  if (rawZoneId) {
+    const zone = findActiveHubZone(tenantId, rawZoneId);
+    if (!zone) {
+      sendValidationProblem(res, {
+        ZoneId: ["Select an active special delivery zone for this city hub."],
+      });
+      return;
+    }
+    deliveryFee = zone.deliveryFee;
+  } else {
+    const deliveryZone =
+      body.deliveryZone === "outside_metro" ? "outside_metro" : "inside_metro";
+    deliveryFee =
+      deliveryZone === "outside_metro"
+        ? tenant.deliveryFees.outsideMetro
+        : tenant.deliveryFees.insideMetro;
+  }
 
   let subtotal = 0;
   if (Array.isArray(body.items) && body.items.length > 0 && body.items.length <= 50) {
-    const tenantProducts = new Map(
-      PRODUCTS.filter((p) => p.tenantId === tenantId).map((p) => [p.id, p])
-    );
     const seen = new Set<number>();
     for (const item of body.items) {
       const productId = (item as { productId?: unknown })?.productId;
@@ -2937,7 +3799,7 @@ app.post("/api/v1/coupons/validate", checkoutLimiter, (req: TenantScopedRequest,
         quantity >= 1 &&
         quantity <= 20
       ) {
-        const product = tenantProducts.get(productId);
+        const product = getProductById(tenantId, productId);
         if (product) {
           seen.add(productId);
           subtotal += product.price * quantity;
@@ -2952,7 +3814,11 @@ app.post("/api/v1/coupons/validate", checkoutLimiter, (req: TenantScopedRequest,
   res.json(result);
 });
 
-app.post("/api/v1/orders", checkoutLimiter, (req: TenantScopedRequest, res: Response) => {
+app.post(
+  "/api/v1/orders",
+  checkoutLimiter,
+  idempotencyMiddleware("orders"),
+  async (req: TenantScopedRequest, res: Response) => {
   const tenantId = req.tenantId!;
   const tenant = TENANTS_BY_ID.get(tenantId)!;
   const body = (req.body ?? {}) as Record<string, unknown>;
@@ -2998,10 +3864,29 @@ app.post("/api/v1/orders", checkoutLimiter, (req: TenantScopedRequest, res: Resp
     errors.DeliveryNote = ["Delivery note must be at most 500 characters."];
   }
 
-  const deliveryZone = body.deliveryZone;
-  if (deliveryZone !== "inside_metro" && deliveryZone !== "outside_metro") {
+  const rawZoneId = typeof body.zoneId === "string" ? body.zoneId.trim() : "";
+  let selectedHubZone: DeliveryZoneDto | null = null;
+  if (rawZoneId) {
+    selectedHubZone = findActiveHubZone(tenantId, rawZoneId);
+    if (!selectedHubZone) {
+      errors.ZoneId = ["Select an active special delivery zone for this city hub."];
+    }
+  }
+
+  const legacyDeliveryZone = body.deliveryZone;
+  if (
+    !selectedHubZone &&
+    !rawZoneId &&
+    legacyDeliveryZone !== "inside_metro" &&
+    legacyDeliveryZone !== "outside_metro"
+  ) {
     errors.DeliveryZone = ["Select a valid delivery zone."];
   }
+  const deliveryZone: "inside_metro" | "outside_metro" = selectedHubZone
+    ? "inside_metro"
+    : legacyDeliveryZone === "outside_metro"
+      ? "outside_metro"
+      : "inside_metro";
 
   const paymentMethod = body.paymentMethod;
   if (paymentMethod !== "cash_on_delivery") {
@@ -3103,13 +3988,10 @@ app.post("/api/v1/orders", checkoutLimiter, (req: TenantScopedRequest, res: Resp
     return;
   }
 
-  const tenantProducts = new Map(
-    PRODUCTS.filter((p) => p.tenantId === tenantId).map((p) => [p.id, p])
-  );
   let subtotal = 0;
   const itemSummaries: OrderItemSummary[] = [];
   for (const item of parsedItems) {
-    const product = tenantProducts.get(item.productId);
+    const product = getProductById(tenantId, item.productId);
     if (!product || !product.inStock) {
       sendValidationProblem(res, {
         Items: ["One or more items are unavailable in this storefront."],
@@ -3126,8 +4008,9 @@ app.post("/api/v1/orders", checkoutLimiter, (req: TenantScopedRequest, res: Resp
     });
   }
 
-  const deliveryFee =
-    deliveryZone === "outside_metro"
+  const deliveryFee = selectedHubZone
+    ? selectedHubZone.deliveryFee
+    : deliveryZone === "outside_metro"
       ? tenant.deliveryFees.outsideMetro
       : tenant.deliveryFees.insideMetro;
 
@@ -3188,11 +4071,18 @@ app.post("/api/v1/orders", checkoutLimiter, (req: TenantScopedRequest, res: Resp
     status: "Confirmed",
     stageIndex: 0,
     deliveryArea: `${area}, ${district}`,
-    deliveryZone: deliveryZone as "inside_metro" | "outside_metro",
-    estimatedWindow:
-      deliveryZone === "inside_metro" ? "Same-day within 4–6 hours" : "2–3 business days",
-    courierName:
-      tenantId === "zipgrip-chattogram"
+    deliveryZone,
+    deliveryZoneId: selectedHubZone?.id ?? null,
+    deliveryZoneName: selectedHubZone?.name ?? null,
+    hubName: tenant.hub.name,
+    estimatedWindow: selectedHubZone
+      ? formatZoneEtaWindow(selectedHubZone)
+      : deliveryZone === "inside_metro"
+        ? "Same-day within 4–6 hours"
+        : "2–3 business days",
+    courierName: selectedHubZone
+      ? `${tenant.hub.name} Dispatch`
+      : tenantId === "zipgrip-chattogram"
         ? "ZipGrip Chattogram Dispatch"
         : "ZipGrip Atelier Courier",
     items: itemSummaries,
@@ -3207,6 +4097,8 @@ app.post("/api/v1/orders", checkoutLimiter, (req: TenantScopedRequest, res: Resp
     createdAtUtc: new Date().toISOString(),
   };
   ordersByNumber.set(orderNumber, order);
+  indexOrderCreated(order);
+  orderRevision += 1;
 
   if (authenticatedUser) {
     const loyalty = getOrInitLoyalty(authenticatedUser.id);
@@ -3226,11 +4118,14 @@ app.post("/api/v1/orders", checkoutLimiter, (req: TenantScopedRequest, res: Resp
     }
   }
 
+  if (pgStore) await flushPostgresNow();
+
   res
     .status(201)
     .location(`/api/v1/orders/${orderNumber}`)
     .json(buildOrderTrackingDto(order));
-});
+  }
+);
 
 app.get("/api/v1/orders", checkoutLimiter, (req: TenantScopedRequest, res: Response) => {
   const authHeader = req.headers.authorization;
@@ -3258,9 +4153,7 @@ app.get("/api/v1/orders", checkoutLimiter, (req: TenantScopedRequest, res: Respo
   }
 
   const tenantId = req.tenantId!;
-  const matching = [...ordersByNumber.values()]
-    .filter((o) => o.tenantId === tenantId && o.userId === user.id)
-    .sort((a, b) => b.createdAtUtc.localeCompare(a.createdAtUtc))
+  const matching = (ordersByUser.get(`${tenantId}:${user.id}`) ?? [])
     .slice(0, 15)
     .map(buildOrderTrackingDto);
 
@@ -3330,7 +4223,7 @@ function issueSession(user: UserRecord, tenantId: string, req: Request, res: Res
   };
 }
 
-app.post("/api/v1/auth/register", sensitiveAuthLimiter, (req: TenantScopedRequest, res: Response) => {
+app.post("/api/v1/auth/register", sensitiveAuthLimiter, async (req: TenantScopedRequest, res: Response) => {
   const body = (req.body ?? {}) as Record<string, unknown>;
   const errors: Record<string, string[]> = {};
 
@@ -3387,6 +4280,7 @@ app.post("/api/v1/auth/register", sensitiveAuthLimiter, (req: TenantScopedReques
   usersByEmail.set(user.email, user);
 
   const session = issueSession(user, req.tenantId!, req, res);
+  if (pgStore) await flushPostgresNow();
   res.status(201).location("/api/v1/auth/me").json(session);
 });
 
@@ -3659,7 +4553,7 @@ app.get("/api/v1/admin/bootstrap-status", authLimiter, (_req: Request, res: Resp
   });
 });
 
-app.post("/api/v1/admin/bootstrap", sensitiveAuthLimiter, (req: TenantScopedRequest, res: Response) => {
+app.post("/api/v1/admin/bootstrap", sensitiveAuthLimiter, async (req: TenantScopedRequest, res: Response) => {
   const envOverride = Boolean(
     envAdminEmail && EMAIL_PATTERN.test(envAdminEmail) && envAdminPassword.length >= 8
   );
@@ -3744,7 +4638,42 @@ app.post("/api/v1/admin/bootstrap", sensitiveAuthLimiter, (req: TenantScopedRequ
   }
 
   const session = issueSession(adminUser, req.tenantId!, req, res);
+  if (pgStore) await flushPostgresNow();
   res.status(201).json(session);
+});
+
+app.get("/api/v1/admin/database", authLimiter, async (req: TenantScopedRequest, res: Response) => {
+  const user = requirePermission("analytics:read", req, res);
+  if (!user) return;
+  res.setHeader("Cache-Control", "no-store");
+  if (!pgStore) {
+    res.json({
+      engine: "memory",
+      mode: "disabled",
+      version: "in-memory",
+      tableCount: 0,
+      indexCount: 0,
+      migrations: [],
+      rowCounts: {
+        tenants: TENANTS.length,
+        products: PRODUCTS.length,
+        users: usersById.size,
+        orders: ordersByNumber.size,
+      },
+    });
+    return;
+  }
+  try {
+    const diagnostics = await pgStore.getDiagnostics();
+    res.json(diagnostics);
+  } catch (err) {
+    sendProblem(
+      res,
+      500,
+      "Database telemetry error",
+      err instanceof Error ? err.message : "Could not inspect PostgreSQL telemetry."
+    );
+  }
 });
 
 app.get("/api/v1/admin/overview", authLimiter, (req: TenantScopedRequest, res: Response) => {
@@ -3762,13 +4691,13 @@ app.get("/api/v1/admin/overview", authLimiter, (req: TenantScopedRequest, res: R
   }
 
   const tenantId = req.tenantId!;
-  const tenantOrders = [...ordersByNumber.values()].filter((o) => o.tenantId === tenantId);
-  const tenantProducts = PRODUCTS.filter((p) => p.tenantId === tenantId);
+  const tenantOrders = getTenantOrders(tenantId);
+  const tenantProducts = getTenantProducts(tenantId);
   const totalRevenue = tenantOrders.reduce((sum, o) => sum + o.total, 0);
   const pendingOrders = tenantOrders.filter((o) => o.stageIndex < 3).length;
-  const inStockCount = tenantProducts.filter((p) => p.inStock).length;
+  const inStockCount = inStockProductIdsByTenant.get(tenantId)?.size ?? 0;
   const outOfStockCount = tenantProducts.length - inStockCount;
-  const subscriberCount = [...circleSubscribers.values()].filter((s) => s.tenantId === tenantId).length;
+  const subscriberCount = circleSubscribersByTenant.get(tenantId)?.size ?? 0;
 
   const roleCounts: Record<UserRole, number> = {
     customer: 0,
@@ -3802,10 +4731,8 @@ app.get("/api/v1/admin/orders", authLimiter, (req: TenantScopedRequest, res: Res
   const statusFilter =
     typeof req.query.status === "string" ? req.query.status.trim().toLowerCase() : "";
 
-  const orders = [...ordersByNumber.values()]
-    .filter((o) => o.tenantId === tenantId)
+  const orders = getTenantOrders(tenantId)
     .filter((o) => !statusFilter || o.status.toLowerCase() === statusFilter)
-    .sort((a, b) => b.createdAtUtc.localeCompare(a.createdAtUtc))
     .map(buildOrderTrackingDto);
 
   res.json({
@@ -3817,7 +4744,7 @@ app.get("/api/v1/admin/orders", authLimiter, (req: TenantScopedRequest, res: Res
 app.patch(
   "/api/v1/admin/orders/:orderNumber/status",
   authLimiter,
-  (req: TenantScopedRequest, res: Response) => {
+  async (req: TenantScopedRequest, res: Response) => {
     const user = requirePermission("orders:update_status", req, res);
     if (!user) return;
 
@@ -3850,20 +4777,87 @@ app.patch(
 
     order.stageIndex = match.stageIndex;
     order.status = match.status;
+    orderRevision += 1;
+    if (pgStore) await flushPostgresNow();
     res.json(buildOrderTrackingDto(order));
+  }
+);
+
+app.patch(
+  "/api/v1/admin/hub/zones/:zoneId",
+  authLimiter,
+  async (req: TenantScopedRequest, res: Response) => {
+    const user = requirePermission("catalog:write", req, res);
+    if (!user) return;
+
+    const tenantId = req.tenantId!;
+    const tenant = TENANTS_BY_ID.get(tenantId)!;
+    const zoneId = paramString(req.params.zoneId).trim();
+    const zone = tenant.hub.zones.find((z) => z.id === zoneId);
+    if (!zone) {
+      sendProblem(
+        res,
+        404,
+        "Delivery zone not found",
+        `No special delivery zone '${zoneId}' is configured for this city hub.`,
+        "https://tools.ietf.org/html/rfc9110#section-15.5.5"
+      );
+      return;
+    }
+
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    if (!body || typeof body !== "object" || Array.isArray(body)) {
+      sendValidationProblem(res, { Body: ["Request body must be a JSON object."] });
+      return;
+    }
+
+    const nextActive = body.active;
+    const nextFeeRaw = body.deliveryFee;
+    if (nextActive !== undefined && typeof nextActive !== "boolean") {
+      sendValidationProblem(res, { Active: ["Active must be a boolean."] });
+      return;
+    }
+    let normalizedFee: number | undefined;
+    if (nextFeeRaw !== undefined) {
+      const parsedFee = typeof nextFeeRaw === "number" ? nextFeeRaw : Number(nextFeeRaw);
+      if (
+        typeof nextFeeRaw === "boolean" ||
+        !Number.isFinite(parsedFee) ||
+        parsedFee <= 0 ||
+        parsedFee > 100_000
+      ) {
+        sendValidationProblem(res, { DeliveryFee: ["Delivery fee must be between 1 and 100,000."] });
+        return;
+      }
+      normalizedFee = Math.round(parsedFee);
+    }
+    if (nextActive === undefined && normalizedFee === undefined) {
+      sendValidationProblem(res, {
+        Body: ["Provide at least one of active or deliveryFee to update the zone."],
+      });
+      return;
+    }
+
+    if (typeof nextActive === "boolean") zone.active = nextActive;
+    if (normalizedFee !== undefined) zone.deliveryFee = normalizedFee;
+    tenant.hub.revision += 1;
+    hubRevision += 1;
+
+    if (pgStore) await flushPostgresNow();
+    res.json(tenant.hub);
   }
 );
 
 app.patch(
   "/api/v1/admin/products/:productId",
   authLimiter,
-  (req: TenantScopedRequest, res: Response) => {
+  async (req: TenantScopedRequest, res: Response) => {
     const user = requirePermission("catalog:write", req, res);
     if (!user) return;
 
     const tenantId = req.tenantId!;
     const productId = Number(req.params.productId);
-    const product = PRODUCTS.find((p) => p.tenantId === tenantId && p.id === productId);
+    const product = getProductById(tenantId, productId);
     if (!product) {
       sendProblem(
         res,
@@ -3909,24 +4903,36 @@ app.patch(
     }
 
     let notifiedCount = 0;
+    let productMutated = false;
     if (typeof nextInStock === "boolean") {
       const restocked = !product.inStock && nextInStock;
       product.inStock = nextInStock;
+      productMutated = true;
+      const inStockIds = inStockProductIdsByTenant.get(tenantId) ?? new Set<number>();
+      if (nextInStock) inStockIds.add(product.id);
+      else inStockIds.delete(product.id);
+      inStockProductIdsByTenant.set(tenantId, inStockIds);
       if (restocked) {
-        const prefix = `${tenantId}:${product.id}:`;
-        for (const key of [...restockAlertsByKey.keys()]) {
-          if (key.startsWith(prefix)) {
-            restockAlertsByKey.delete(key);
-            notifiedCount += 1;
-          }
+        const bucketKey = `${tenantId}:${product.id}`;
+        const bucket = restockAlertsByProduct.get(bucketKey) ?? [];
+        notifiedCount = bucket.length;
+        for (const rec of bucket) {
+          restockAlertsByKey.delete(`${rec.tenantId}:${rec.productId}:${rec.channel}:${rec.contact}`);
         }
+        restockAlertsByProduct.delete(bucketKey);
       }
     }
     if (normalizedPrice !== undefined) {
       product.price = normalizedPrice;
+      productMutated = true;
     }
     if (normalizedTag !== undefined) {
       product.tag = normalizedTag;
+      productMutated = true;
+    }
+    if (productMutated) {
+      catalogRevision += 1;
+      if (pgStore) await flushPostgresNow();
     }
 
     res.json({
@@ -3952,7 +4958,7 @@ app.get("/api/v1/admin/users", authLimiter, (req: TenantScopedRequest, res: Resp
   const users = [...usersById.values()]
     .sort((a, b) => a.createdAtUtc.localeCompare(b.createdAtUtc))
     .map((u) => {
-      const orderCount = [...ordersByNumber.values()].filter((o) => o.userId === u.id).length;
+      const orderCount = orderCountByUser.get(u.id) ?? 0;
       return {
         userId: u.id,
         fullName: u.fullName,
@@ -4039,13 +5045,10 @@ app.get("/api/v1/price-alerts", authLimiter, (req: TenantScopedRequest, res: Res
   if (!user) return;
 
   const tenantId = req.tenantId!;
-  const alerts = [...priceAlertsByKey.values()]
-    .filter((a) => a.userId === user.id && a.tenantId === tenantId)
+  const alerts = [...(priceAlertsByUserTenant.get(`${user.id}:${tenantId}`) ?? [])]
     .sort((a, b) => b.updatedAtUtc.localeCompare(a.updatedAtUtc))
     .map((record) => {
-      const product = PRODUCTS.find(
-        (p) => p.tenantId === tenantId && p.id === record.productId
-      );
+      const product = getProductById(tenantId, record.productId);
       return product ? buildPriceAlertDto(record, product) : null;
     })
     .filter((dto): dto is NonNullable<typeof dto> => dto !== null);
@@ -4066,7 +5069,7 @@ app.get(
       sendValidationProblem(res, { ProductId: ["A valid product ID is required."] });
       return;
     }
-    const product = PRODUCTS.find((p) => p.tenantId === tenantId && p.id === productId);
+    const product = getProductById(tenantId, productId);
     if (!product) {
       sendProblem(
         res,
@@ -4096,7 +5099,7 @@ app.put(
       sendValidationProblem(res, { ProductId: ["A valid product ID is required."] });
       return;
     }
-    const product = PRODUCTS.find((p) => p.tenantId === tenantId && p.id === productId);
+    const product = getProductById(tenantId, productId);
     if (!product) {
       sendProblem(
         res,
@@ -4156,6 +5159,7 @@ app.put(
         };
 
     priceAlertsByKey.set(key, record);
+    indexPriceAlert(record);
     res.status(existing ? 200 : 201).json(buildPriceAlertDto(record, product));
   }
 );
@@ -4175,7 +5179,8 @@ app.delete(
     }
 
     const key = `${user.id}:${tenantId}:${productId}`;
-    if (!priceAlertsByKey.delete(key)) {
+    const existingAlert = priceAlertsByKey.get(key);
+    if (!existingAlert || !priceAlertsByKey.delete(key)) {
       sendProblem(
         res,
         404,
@@ -4185,6 +5190,7 @@ app.delete(
       );
       return;
     }
+    removePriceAlertFromIndex(existingAlert);
 
     res.status(204).end();
   }
@@ -4218,7 +5224,7 @@ app.post(
       return;
     }
 
-    const product = PRODUCTS.find((p) => p.tenantId === tenantId && p.id === productId);
+    const product = getProductById(tenantId, productId);
     if (!product) {
       sendProblem(
         res,
@@ -4310,6 +5316,7 @@ app.post(
           createdAtUtc: nowIso,
         };
     restockAlertsByKey.set(key, record);
+    indexRestockAlert(record);
 
     const skuPrefix = tenantId === "zipgrip-chattogram" ? "CTG" : "DHK";
     const sku = `ZG-${skuPrefix}-${String(product.id).padStart(4, "0")}`;
@@ -4335,7 +5342,11 @@ app.post(
 
 const circleLimiter = createRateLimiter(30);
 
-app.post("/api/v1/circle/subscribe", circleLimiter, (req: TenantScopedRequest, res: Response) => {
+app.post(
+  "/api/v1/circle/subscribe",
+  circleLimiter,
+  idempotencyMiddleware("circle"),
+  (req: TenantScopedRequest, res: Response) => {
   const body = (req.body ?? {}) as Record<string, unknown>;
   const email = typeof body.email === "string" ? body.email.trim().toLowerCase() : "";
   if (!email || email.length > 256 || !EMAIL_PATTERN.test(email)) {
@@ -4361,6 +5372,9 @@ app.post("/api/v1/circle/subscribe", circleLimiter, (req: TenantScopedRequest, r
     subscribedAtUtc: new Date().toISOString(),
   };
   circleSubscribers.set(key, record);
+  const tenantSubscribers = circleSubscribersByTenant.get(tenantId) ?? new Set<string>();
+  tenantSubscribers.add(email);
+  circleSubscribersByTenant.set(tenantId, tenantSubscribers);
   res.status(201).json({
     status: "subscribed",
     email: record.email,
@@ -4579,13 +5593,13 @@ const CATALOG_MANUALS: readonly CatalogManual[] = [
       {
         id: "stock-restock",
         heading: "Stock Status, Low-Stock Items & Price Alerts",
-        body: "Every ZipGrip SKU tracks live unit counts inside each delivery hub (Dhaka Metro or Chattogram Hub). Items marked Low Stock have 6 or fewer units remaining before the next batch release. VIP ZipGrip Circle members can subscribe to price-drop and restock notifications directly on any product detail page.",
+        body: "Every ZipGrip SKU tracks live unit counts inside each active Dhaka City special zone (and future city hubs). Items marked Low Stock have 6 or fewer units remaining before the next batch release. VIP ZipGrip Circle members can subscribe to price-drop and restock notifications directly on any product detail page.",
         keywords: ["stock", "inventory", "available", "low stock", "sku", "restock", "alert", "hub", "dhaka", "chattogram"],
       },
       {
         id: "dispatch-crating",
         heading: "Dispatch Cutoffs & Fragile Packaging",
-        body: "Orders confirmed before 2:00 PM qualify for same-day metro dispatch inside Dhaka Metro (৳80) and Chattogram Hub (৳90). Outside-metro parcels dispatch next morning via tracked courier (৳130 Dhaka hub / ৳140 Chattogram hub). Ceramics, glass serums, and parfum bottles travel inside double-walled honeycomb cushioning with a free damaged-in-transit replacement promise.",
+        body: "Orders placed before each zone's same-day cutoff qualify for 45–150 minute express dispatch across Dhaka City's 6 active special zones (from ৳80 in Gulshan, Banani, and Dhanmondi). Ceramics, glass serums, and parfum bottles travel inside double-walled honeycomb cushioning with a free damaged-in-transit replacement promise.",
         keywords: ["cutoff", "dispatch", "same-day", "fragile", "packaging", "courier", "shipping", "delivery", "replacement"],
       },
     ],
@@ -5179,52 +6193,58 @@ function parseGeminiErrorDetails(safeBody: string): {
 app.get("/api/v1/concierge/knowledge", conciergeLimiter, (req: TenantScopedRequest, res: Response) => {
   const tenantId = req.tenantId!;
   const tenant = TENANTS_BY_ID.get(tenantId)!;
-  const tenantProducts = PRODUCTS.filter((p) => p.tenantId === tenantId);
-  const tenantBundles = BUNDLES.filter((b) => b.tenantId === tenantId);
-  const ragIndex = buildTenantRagIndex(tenant, tenantProducts, tenantBundles, "");
+  void sendCachedJson(req, res, {
+    key: `concierge-knowledge:${tenantId}`,
+    revision: `${catalogRevision}:${reviewRevision}:${hubRevision}`,
+    build: () => {
+      const tenantProducts = getTenantProducts(tenantId);
+      const tenantBundles = getTenantBundles(tenantId);
+      const ragIndex = buildTenantRagIndex(tenant, tenantProducts, tenantBundles, "");
 
-  const inventory = tenantProducts.map((p) => {
-    const inv = getProductInventoryMeta(p);
-    const key = `${tenantId}:${p.id}`;
-    const reviewCount = (reviewsByKey.get(key) ?? []).length;
-    return {
-      productId: p.id,
-      sku: inv.sku,
-      name: p.name,
-      categoryId: p.categoryId,
-      subcategory: p.subcategory,
-      price: p.price,
-      tag: p.tag,
-      stockQty: inv.stockQty,
-      stockStatus: inv.stockStatus,
-      materialLabel: inv.materialLabel,
-      finishLabel: inv.finishLabel,
-      manualId: inv.manualId,
-      reviewCount,
-      imageUrl: p.imageUrl,
-    };
-  });
+      const inventory = tenantProducts.map((p) => {
+        const inv = getProductInventoryMeta(p);
+        const reviewKey = `${tenantId}:${p.id}`;
+        const reviewCount = (reviewsByKey.get(reviewKey) ?? []).length;
+        return {
+          productId: p.id,
+          sku: inv.sku,
+          name: p.name,
+          categoryId: p.categoryId,
+          subcategory: p.subcategory,
+          price: p.price,
+          tag: p.tag,
+          stockQty: inv.stockQty,
+          stockStatus: inv.stockStatus,
+          materialLabel: inv.materialLabel,
+          finishLabel: inv.finishLabel,
+          manualId: inv.manualId,
+          reviewCount,
+          imageUrl: p.imageUrl,
+        };
+      });
 
-  const inStockCount = inventory.filter((i) => i.stockStatus !== "out_of_stock").length;
-  const lowStockCount = inventory.filter((i) => i.stockStatus === "low_stock").length;
-  const manualSectionCount = CATALOG_MANUALS.reduce((sum, m) => sum + m.sections.length, 0);
+      const inStockCount = inventory.filter((i) => i.stockStatus !== "out_of_stock").length;
+      const lowStockCount = inventory.filter((i) => i.stockStatus === "low_stock").length;
+      const manualSectionCount = CATALOG_MANUALS.reduce((sum, m) => sum + m.sections.length, 0);
 
-  res.json({
-    tenantId,
-    storeName: tenant.name,
-    stats: {
-      productCount: tenantProducts.length,
-      inStockCount,
-      lowStockCount,
-      bundleCount: tenant.features.bundles_enabled ? tenantBundles.length : 0,
-      manualCount: CATALOG_MANUALS.length,
-      manualSectionCount,
-      policyCount: 5,
-      totalChunks: ragIndex.length,
-      lastIndexedAtUtc: new Date().toISOString(),
+      return {
+        tenantId,
+        storeName: tenant.name,
+        stats: {
+          productCount: tenantProducts.length,
+          inStockCount,
+          lowStockCount,
+          bundleCount: tenant.features.bundles_enabled ? tenantBundles.length : 0,
+          manualCount: CATALOG_MANUALS.length,
+          manualSectionCount,
+          policyCount: 5,
+          totalChunks: ragIndex.length,
+          lastIndexedAtUtc: new Date().toISOString(),
+        },
+        manuals: CATALOG_MANUALS,
+        inventory,
+      };
     },
-    manuals: CATALOG_MANUALS,
-    inventory,
   });
 });
 
@@ -5242,9 +6262,8 @@ app.post("/api/v1/concierge/chat", conciergeLimiter, async (req: TenantScopedReq
 
   const tenantId = req.tenantId!;
   const tenant = TENANTS_BY_ID.get(tenantId)!;
-  const tenantProducts = PRODUCTS.filter((p) => p.tenantId === tenantId);
-  const productsById = new Map(tenantProducts.map((p) => [p.id, p]));
-  const tenantBundles = BUNDLES.filter((b) => b.tenantId === tenantId);
+  const tenantProducts = getTenantProducts(tenantId);
+  const tenantBundles = getTenantBundles(tenantId);
 
   const sanitizedMessage = stripControlChars(rawMessage);
   const focusSourceId =
@@ -5264,7 +6283,7 @@ app.post("/api/v1/concierge/chat", conciergeLimiter, async (req: TenantScopedReq
   );
 
   const ragRecommendedProducts = topProducts
-    .map((c) => (c.productId ? productsById.get(c.productId) : undefined))
+    .map((c) => (c.productId ? getProductById(tenantId, c.productId) : undefined))
     .filter((p): p is ProductRecord => Boolean(p))
     .map((product) => ({
       id: product.id,
@@ -5312,7 +6331,9 @@ app.post("/api/v1/concierge/chat", conciergeLimiter, async (req: TenantScopedReq
   const matchedManual =
     topHit?.manualId ? CATALOG_MANUALS.find((m) => m.id === topHit.manualId) : undefined;
   const relatedStockProducts = matchedManual
-    ? tenantProducts.filter((p) => matchedManual.relatedSlugs.includes(p.slug) && p.inStock)
+    ? matchedManual.relatedSlugs
+        .map((slug) => getProductBySlug(tenantId, slug))
+        .filter((p): p is ProductRecord => Boolean(p && p.inStock))
     : [];
 
   let analyzedSummary: string | undefined;
@@ -5418,7 +6439,7 @@ app.post("/api/v1/concierge/chat", conciergeLimiter, async (req: TenantScopedReq
     const l = line as Record<string, unknown>;
     const pid = typeof l.productId === "number" ? l.productId : 0;
     const qty = typeof l.quantity === "number" && Number.isInteger(l.quantity) ? l.quantity : 0;
-    const prod = productsById.get(pid);
+    const prod = getProductById(tenantId, pid);
     if (prod && qty > 0) {
       cartSummary.push(`${qty}x ${prod.name} (${tenant.currencySymbol}${prod.price} each)`);
     }
@@ -5555,7 +6576,7 @@ app.post("/api/v1/concierge/chat", conciergeLimiter, async (req: TenantScopedReq
     for (const candidate of rawIds) {
       const id = typeof candidate === "number" ? candidate : Number(candidate);
       if (!Number.isInteger(id) || seenIds.has(id)) continue;
-      const product = productsById.get(id);
+      const product = getProductById(tenantId, id);
       if (!product) continue;
       seenIds.add(id);
       recommendedProducts.push({
@@ -5821,12 +6842,21 @@ async function start(): Promise<void> {
   const distDir = path.resolve(__dirname, "dist");
   const indexHtmlPath = path.resolve(distDir, "index.html");
 
+  await initializeDatabaseAndSeeds();
+
+  const server = http.createServer(app);
+  // Load-balancer keep-alive tuning (exceeds typical 60s ALB/Nginx idle timeouts to prevent 502 races).
+  server.keepAliveTimeout = 65_000;
+  server.headersTimeout = 66_000;
+
   if (!isProd) {
     const { createServer: createViteServer } = await import("vite");
     const vite = await createViteServer({
       server: {
         middlewareMode: true,
         allowedHosts: true,
+        // Share the Express HTTP server for Vite WebSockets so default port 24678 never collides.
+        ws: { server },
       },
       appType: "spa",
     });
@@ -5874,14 +6904,14 @@ async function start(): Promise<void> {
   // Registered last so JSON parsing errors, API errors and static/Vite errors all become ProblemDetails.
   registerErrorHandler();
 
-  const server = app.listen(PORT, HOST, () => {
+  server.listen(PORT, HOST, () => {
     const mode = isProd ? "production" : "development";
     console.log(`ZipGrip storefront + API (${mode}) listening on http://${HOST}:${PORT}`);
     if (DATA_FILE) console.log(`State persistence enabled: ${path.resolve(DATA_FILE)}`);
   });
 
   // Safety-net periodic flush in case a debounced write is missed (process kept alive by traffic).
-  if (DATA_FILE) {
+  if (DATA_FILE || pgStore) {
     const flushInterval = setInterval(() => {
       if (persistDirty) persistStateNow();
     }, 30_000);
@@ -5892,14 +6922,28 @@ async function start(): Promise<void> {
   const shutdown = (signal: string) => {
     if (shuttingDown) return;
     shuttingDown = true;
-    try {
-      persistStateNow();
-    } catch {
-      // already logged inside persistStateNow
-    }
-    server.close(() => process.exit(0));
-    setTimeout(() => process.exit(0), 3000).unref();
-    console.log(`Received ${signal}; shutting down.`);
+    serverShuttingDown = true;
+    serverReady = false;
+    console.log(`Received ${signal}; flushing database and shutting down.`);
+    const forceExit = setTimeout(() => process.exit(0), 5000);
+    forceExit.unref();
+    void (async () => {
+      try {
+        if (persistTimer) {
+          clearTimeout(persistTimer);
+          persistTimer = null;
+        }
+        if (DATA_FILE) persistStateNow();
+        if (pgStore) {
+          await flushPostgresNow();
+          await pgStore.close();
+        }
+      } catch (err) {
+        console.error("Shutdown persistence flush error:", err instanceof Error ? err.message : err);
+      } finally {
+        server.close(() => process.exit(0));
+      }
+    })();
   };
   process.once("SIGINT", () => shutdown("SIGINT"));
   process.once("SIGTERM", () => shutdown("SIGTERM"));

@@ -3,7 +3,7 @@ import { Link } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { ArrowRight, CheckCircle2 } from "lucide-react";
 import { fetchProducts } from "@/lib/api/client";
-import { CATEGORIES, FEATURED_SLUGS } from "@/lib/api/catalogMeta";
+import { CATEGORIES, FEATURED_SLUGS, productQueryKey } from "@/lib/api/catalogMeta";
 import { EDITORIAL_MEDIA } from "@/lib/mediaAssets";
 import { subscribeToCircle } from "@/lib/api/concierge";
 import { ApiProblemError } from "@/lib/api/problemDetails";
@@ -104,7 +104,7 @@ export function HomePage() {
     isError,
     refetch,
   } = useQuery({
-    queryKey: ["products", tenantId, "all"],
+    queryKey: productQueryKey(tenantId),
     queryFn: () => fetchProducts(tenantId),
     staleTime: 60_000,
   });
@@ -154,7 +154,7 @@ export function HomePage() {
         aria-labelledby="story-heading"
         className="mx-auto max-w-[1260px] px-4 py-10 sm:px-6 sm:py-14"
       >
-        <div className="grid items-stretch overflow-hidden rounded-2xl border border-line bg-surface md:grid-cols-[5fr_6fr]">
+        <div className="grid items-stretch overflow-hidden rounded-2xl border border-line bg-surface dark:border-[#342c24] dark:shadow-[0_22px_58px_rgba(4,3,2,0.56)] md:grid-cols-[5fr_6fr]">
           <div className="relative aspect-[4/3] w-full overflow-hidden bg-cream md:aspect-auto md:h-full md:min-h-[360px]">
             <img
               src={EDITORIAL_MEDIA.storyEditorial}
@@ -175,7 +175,7 @@ export function HomePage() {
             >
               You don&apos;t have to be just one thing.
             </h2>
-            <p className="mt-3 max-w-md font-sans text-[14.5px] leading-[1.75] text-secondary">
+            <p className="mt-3 max-w-md font-sans text-[15px] leading-[1.75] text-secondary sm:text-base">
               You can love beautiful things, build a home, follow a dream, care for your family,
               make time for yourself, and start something new. There is room for every side of you
               here.
@@ -204,7 +204,7 @@ export function HomePage() {
           >
             Something for your everyday.
           </h2>
-          <p className="mx-auto mt-3 font-sans text-[15px] leading-[1.7] text-secondary">
+          <p className="mx-auto mt-3 font-sans text-[15px] leading-[1.7] text-secondary sm:text-base">
             A few thoughtful finds from across our collection.
           </p>
         </div>
@@ -212,7 +212,7 @@ export function HomePage() {
         <div
           role="tablist"
           aria-label="Filter featured collection by world"
-          className="mb-8 flex items-center justify-start gap-2 overflow-x-auto pb-2 sm:mb-9 sm:flex-wrap sm:justify-center sm:overflow-visible sm:pb-0"
+          className="mb-8 flex items-center justify-start gap-1.5 overflow-x-auto pb-2 sm:mb-10 sm:flex-wrap sm:justify-center sm:gap-2.5 sm:overflow-visible sm:pb-0"
         >
           {FEATURED_TABS.map((tab) => {
             const isActive = activeTab === tab.id;
@@ -224,10 +224,10 @@ export function HomePage() {
                 aria-selected={isActive}
                 onClick={() => setActiveTab(tab.id)}
                 className={cn(
-                  "shrink-0 whitespace-nowrap border-b-2 px-3.5 py-2 font-sans text-[12px] font-semibold tracking-[0.06em] transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-navy",
+                  "shrink-0 whitespace-nowrap border-b-2 px-4 py-2.5 font-sans text-sm tracking-[0.01em] transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-navy",
                   isActive
-                    ? "border-gold text-navy-deep"
-                    : "border-transparent text-muted hover:border-line-strong hover:text-navy"
+                    ? "border-gold font-semibold text-navy-deep"
+                    : "border-transparent font-medium text-secondary hover:border-line-strong hover:text-navy"
                 )}
               >
                 {tab.label}
@@ -298,7 +298,7 @@ export function HomePage() {
           >
             A place for every side of you.
           </h2>
-          <p className="mt-4 font-sans text-[15px] leading-[1.8] text-secondary">
+          <p className="mt-4 font-sans text-[15px] leading-[1.75] text-secondary sm:text-base">
             Discover new favourites, share little inspirations, celebrate everyday moments, and find
             ideas from a community built around unhurried living.
           </p>
@@ -388,7 +388,7 @@ export function HomePage() {
           >
             Stories for the life you live.
           </h2>
-          <p className="mx-auto mt-3 font-sans text-[15px] leading-[1.7] text-secondary">
+          <p className="mx-auto mt-3 font-sans text-[15px] leading-[1.7] text-secondary sm:text-base">
             Ideas, rituals, little discoveries, and inspiration for everyday living.
           </p>
         </div>
@@ -413,7 +413,7 @@ export function HomePage() {
                   className="h-full w-full object-cover transition-transform duration-500 ease-[cubic-bezier(0.22,1,0.36,1)] group-hover:scale-[1.03]"
                 />
               </button>
-              <div className="mt-4 flex items-center gap-2 font-sans text-[12px] font-medium text-muted">
+              <div className="mt-4 flex items-center gap-2 font-sans text-[13px] font-medium text-muted">
                 <span className="text-navy">{article.tag}</span>
                 <span aria-hidden="true">·</span>
                 <span>{article.readTime}</span>
@@ -427,12 +427,12 @@ export function HomePage() {
                   {article.title}
                 </button>
               </h3>
-              <p className="mt-2 font-sans text-[14.5px] leading-[1.7] text-secondary">{article.body}</p>
+              <p className="mt-2 font-sans text-[15px] leading-[1.7] text-secondary">{article.body}</p>
               <div className="mt-auto pt-4">
                 <button
                   type="button"
                   onClick={() => setActiveStory(article)}
-                  className="inline-flex items-center gap-1.5 font-sans text-[12px] font-semibold tracking-[0.04em] text-navy transition-colors hover:text-navy-dark focus-visible:outline-2 focus-visible:outline-navy"
+                  className="inline-flex items-center gap-1.5 font-sans text-[13.5px] font-semibold tracking-[0.02em] text-navy transition-colors hover:text-navy-dark focus-visible:outline-2 focus-visible:outline-navy"
                 >
                   Read story
                   <ArrowRight className="h-3.5 w-3.5 transition-transform duration-200 group-hover:translate-x-0.5" strokeWidth={1.8} aria-hidden="true" />

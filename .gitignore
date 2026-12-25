@@ -8,6 +8,9 @@ blob-report/
 .env.local
 .env.*.local
 
+# Local permanent PostgreSQL data directory & JSON snapshots
+data/
+
 # .NET build output and local SQLite databases
 backend/**/bin/
 backend/**/obj/

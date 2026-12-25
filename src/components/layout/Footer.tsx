@@ -8,18 +8,18 @@ const FOOTER_LINK_CLASS =
 export function Footer() {
   const { openTracker } = useOrderTracking();
   return (
-    <footer className="border-t-2 border-[#c9a43b]/45 bg-charcoal text-on-dark">
+    <footer className="border-t-2 border-[#c9a43b]/45 bg-charcoal text-on-dark dark:border-[#f0c400]/26">
       <div className="mx-auto max-w-[1280px] px-4 py-14 sm:px-6 sm:py-16">
         <div className="grid gap-10 sm:grid-cols-2 lg:grid-cols-[2fr_1fr_1fr_1fr]">
           <div>
             <Link
               to="/"
               aria-label="ZIPGRIP.DELIVERY Home"
-              className="inline-flex items-center rounded-lg border border-[#d8c181]/45 bg-paper px-3.5 py-2 shadow-[0_6px_18px_rgba(0,0,0,0.22)] transition-transform duration-200 hover:-translate-y-0.5 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-gold"
+              className="inline-flex items-center rounded-lg border border-[#d8c181]/45 bg-paper px-3.5 py-2 shadow-[0_6px_18px_rgba(0,0,0,0.22)] transition-transform duration-200 hover:-translate-y-0.5 dark:border-[#3d342a] dark:bg-[#14110e] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-gold"
             >
               <BrandLogo tone="light" />
             </Link>
-            <p className="mt-4 max-w-xs text-[13px] leading-[1.9] text-on-dark">
+            <p className="mt-4 max-w-xs text-sm leading-[1.75] text-on-dark">
               A little more life, in every little thing. Thoughtful finds for your kitchen,
               beauty rituals, personal style, home, family, and gifting.
             </p>
@@ -66,7 +66,7 @@ export function Footer() {
 
           <div>
             <h2 className="font-sans text-[21px] font-medium text-surface">Connect</h2>
-            <p className="mt-2 text-[13px] text-on-dark">Dhaka, Bangladesh</p>
+            <p className="mt-2 text-sm text-on-dark">Dhaka, Bangladesh</p>
             <a href="mailto:hello@zipgrip.com" className={`${FOOTER_LINK_CLASS} break-all`}>
               hello@zipgrip.com
             </a>
@@ -83,7 +83,7 @@ export function Footer() {
                     target="_blank"
                     rel="noopener noreferrer"
                     aria-label={`${s.label} ${s.short}`}
-                    className="inline-flex h-10 min-w-10 items-center justify-center rounded-full border border-surface/30 bg-surface/5 px-3 text-[11px] font-bold tracking-wide text-surface transition-colors hover:border-gold hover:bg-gold hover:text-navy-deep focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-gold"
+                    className="inline-flex h-10 min-w-10 items-center justify-center rounded-full border border-surface/30 bg-surface/5 px-3 text-[11px] font-bold tracking-wide text-surface transition-colors hover:border-gold hover:bg-gold hover:text-[#0c162b] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-gold"
                   >
                     {s.short}
                   </a>
@@ -93,7 +93,7 @@ export function Footer() {
           </div>
         </div>
 
-        <div className="mt-12 border-t border-surface/20 pt-6 text-xs text-on-dark-muted">
+        <div className="mt-12 border-t border-surface/20 pt-6 text-[13px] text-on-dark-muted">
           © 2026 ZipGrip Delivery. All rights reserved.
         </div>
       </div>

@@ -701,6 +701,48 @@
           }
         }
       }
+    },
+    "/api/v1/hub": {
+      "get": {
+        "tags": [
+          "Tenants"
+        ],
+        "summary": "Get the active city hub and its special delivery zones for the resolved tenant",
+        "operationId": "getHub",
+        "parameters": [
+          {
+            "name": "X-Tenant-Id",
+            "in": "header",
+            "description": "Storefront tenant identifier, e.g. zipgrip-dhaka.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HubDto"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -826,7 +868,6 @@
           "area",
           "district",
           "deliveryNote",
-          "deliveryZone",
           "paymentMethod",
           "items"
         ],
@@ -858,6 +899,11 @@
           "deliveryZone": {
             "$ref": "#/components/schemas/DeliveryZone"
           },
+          "zoneId": {
+            "type": "string",
+            "nullable": true,
+            "description": "Active special delivery zone id from GET /api/v1/hub. Takes precedence over legacy deliveryZone pricing, ETA and cutoffs."
+          },
           "paymentMethod": {
             "$ref": "#/components/schemas/PaymentMethod"
           },
@@ -865,6 +911,110 @@
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/OrderLineItemRequest"
+            }
+          }
+        }
+      },
+      "DeliveryZoneDto": {
+        "required": [
+          "id",
+          "name",
+          "areas",
+          "deliveryFee",
+          "etaMinMinutes",
+          "etaMaxMinutes",
+          "sameDayCutoff",
+          "active",
+          "special"
+        ],
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "areas": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "deliveryFee": {
+            "type": "number",
+            "format": "double"
+          },
+          "etaMinMinutes": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "etaMaxMinutes": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "sameDayCutoff": {
+            "type": "string"
+          },
+          "active": {
+            "type": "boolean"
+          },
+          "special": {
+            "type": "boolean"
+          }
+        }
+      },
+      "HubDto": {
+        "required": [
+          "id",
+          "name",
+          "city",
+          "regionLabel",
+          "address",
+          "timezone",
+          "operatingHours",
+          "sameDayCutoff",
+          "active",
+          "revision",
+          "zones"
+        ],
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "city": {
+            "type": "string"
+          },
+          "regionLabel": {
+            "type": "string"
+          },
+          "address": {
+            "type": "string"
+          },
+          "timezone": {
+            "type": "string"
+          },
+          "operatingHours": {
+            "type": "string"
+          },
+          "sameDayCutoff": {
+            "type": "string"
+          },
+          "active": {
+            "type": "boolean"
+          },
+          "revision": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "zones": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DeliveryZoneDto"
             }
           }
         }
@@ -896,7 +1046,8 @@
         "required": [
           "bundles_enabled",
           "express_delivery_enabled",
-          "companion_chat_enabled"
+          "companion_chat_enabled",
+          "multi_hub_enabled"
         ],
         "type": "object",
         "properties": {
@@ -907,6 +1058,9 @@
             "type": "boolean"
           },
           "companion_chat_enabled": {
+            "type": "boolean"
+          },
+          "multi_hub_enabled": {
             "type": "boolean"
           }
         }
@@ -997,6 +1151,22 @@
           "createdAtUtc": {
             "type": "string",
             "format": "date-time"
+          },
+          "deliveryZone": {
+            "type": "string",
+            "nullable": true
+          },
+          "deliveryZoneId": {
+            "type": "string",
+            "nullable": true
+          },
+          "deliveryZoneName": {
+            "type": "string",
+            "nullable": true
+          },
+          "hubName": {
+            "type": "string",
+            "nullable": true
           }
         }
       },
@@ -1127,7 +1297,8 @@
           "currencySymbol",
           "announcement",
           "deliveryFees",
-          "features"
+          "features",
+          "hub"
         ],
         "type": "object",
         "properties": {
@@ -1154,6 +1325,9 @@
           },
           "features": {
             "$ref": "#/components/schemas/FeatureFlagsDto"
+          },
+          "hub": {
+            "$ref": "#/components/schemas/HubDto"
           }
         }
       },

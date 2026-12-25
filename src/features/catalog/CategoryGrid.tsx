@@ -29,7 +29,7 @@ export function CategoryGrid() {
             key={category.id}
             to={`/shop/${category.id}`}
             data-testid={`category-card-${category.id}`}
-            className="group relative flex h-52 items-end overflow-hidden rounded-xl bg-charcoal text-[#fdfbf7] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-navy sm:h-[320px] lg:h-[345px]"
+            className="group relative flex h-52 items-end overflow-hidden rounded-xl bg-charcoal text-[#fdfbf7] transition-all duration-300 dark:ring-1 dark:ring-white/10 dark:hover:ring-[#f0c400]/40 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-navy sm:h-[320px] lg:h-[345px]"
           >
             <img
               src={category.imageUrl}

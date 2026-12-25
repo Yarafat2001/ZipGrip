@@ -1,0 +1,61 @@
+# Render Blueprint specification for ZipGrip Delivery (Unified React 19 SPA + Express 5 API + PostgreSQL)
+# Deploy directly from GitHub: Render Dashboard -> New -> Blueprint -> Connect this repository.
+# Render automatically detects `render.yaml` at the repository root and provisions both the PostgreSQL
+# database and the unified web service with zero manual prompts required for first deploy.
+
+databases:
+  - name: zipgrip-db
+    databaseName: zipgrip
+    user: zipgrip
+    plan: free
+    region: singapore
+    postgresMajorVersion: "16"
+
+services:
+  - type: web
+    name: zipgrip-storefront
+    runtime: node
+    plan: free
+    region: singapore
+    branch: main
+    autoDeploy: true
+    # `--include=dev` ensures TypeScript, Vite, and Tailwind build dependencies install even when NODE_ENV=production.
+    buildCommand: npm ci --include=dev && npm run build
+    startCommand: npm start
+    healthCheckPath: /health/ready
+    envVars:
+      - key: NODE_VERSION
+        value: "22.14.0"
+      - key: NODE_ENV
+        value: production
+      - key: HOST
+        value: 0.0.0.0
+      - key: TRUST_PROXY
+        value: "1"
+      - key: ENABLE_MULTI_HUB
+        value: "false"
+      - key: DATABASE_URL
+        fromDatabase:
+          name: zipgrip-db
+          property: connectionString
+      - key: DATABASE_SSL
+        value: "true"
+      - key: DATABASE_SSL_REJECT_UNAUTHORIZED
+        value: "false"
+      - key: PG_POOL_MAX
+        value: "10"
+      - key: JWT_SIGNING_KEY
+        generateValue: true
+      - key: ADMIN_BOOTSTRAP_TOKEN
+        generateValue: true
+      # -----------------------------------------------------------------------
+      # Optional integrations (add directly in Render Dashboard -> Environment):
+      #   APP_URL=https://<your-service>.onrender.com
+      #   ADMIN_EMAIL=admin@yourdomain.com
+      #   ADMIN_PASSWORD=<strong-password>
+      #   DEMO_USER_PASSWORD=<strong-password>
+      #   GEMINI_API_KEY=<google-gemini-api-key>
+      #   GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET
+      #   FACEBOOK_APP_ID / FACEBOOK_APP_SECRET
+      #   GITHUB_CLIENT_ID / GITHUB_CLIENT_SECRET
+      # -----------------------------------------------------------------------

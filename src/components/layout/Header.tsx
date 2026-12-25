@@ -101,7 +101,7 @@ export function Header() {
 
   return (
     <>
-      <div className="relative bg-announcement px-3 py-2 text-center text-[10px] font-semibold uppercase leading-snug tracking-[0.14em] text-navy sm:px-4 sm:text-[11px]">
+      <div className="relative border-b border-transparent bg-announcement px-3 py-2 text-center text-[11px] font-semibold uppercase leading-snug tracking-[0.12em] text-navy dark:border-[#2a241d]/85 sm:px-4 sm:text-xs">
         {tenant.announcement}
         {/* Desktop / laptop region switcher lives in the announcement bar so the header never crowds. */}
         <TenantSwitcher
@@ -110,7 +110,7 @@ export function Header() {
         />
       </div>
 
-      <header className="sticky top-0 z-30 border-b border-line bg-paper/95 backdrop-blur-md transition-colors duration-200">
+      <header className="sticky top-0 z-30 border-b border-line bg-paper/95 backdrop-blur-md transition-colors duration-200 dark:border-[#2d2720]/95 dark:bg-[#100e0c]/88 dark:shadow-[0_12px_34px_rgba(4,3,2,0.52)]">
         <div className="mx-auto flex h-[62px] max-w-[1360px] items-center justify-between gap-1.5 px-3 sm:h-[68px] sm:gap-3 sm:px-5 lg:h-[74px] xl:gap-4 xl:px-6">
           {/* Left Zone: Mobile Menu + Brand Wordmark */}
           <div className="flex min-w-0 shrink-0 items-center gap-1 sm:gap-2">
@@ -134,15 +134,15 @@ export function Header() {
           {/* Center Zone: Desktop Primary Navigation */}
           <nav
             aria-label="Primary navigation"
-            className="hidden shrink-0 items-center gap-3 lg:flex xl:gap-4 2xl:gap-5"
+            className="hidden shrink-0 items-center gap-3.5 lg:flex xl:gap-5 2xl:gap-6"
           >
             <NavLink
               to="/"
               end
               className={({ isActive }) =>
                 cn(
-                  "border-b-2 py-1 text-[12.5px] font-semibold whitespace-nowrap transition-colors hover:text-navy xl:text-[13px]",
-                  isActive ? "border-[#f0c400] text-navy" : "border-transparent text-ink"
+                  "border-b-2 py-1.5 text-[13.5px] tracking-[-0.005em] whitespace-nowrap transition-colors hover:text-navy xl:text-sm",
+                  isActive ? "border-[#f0c400] font-semibold text-navy" : "border-transparent font-medium text-ink"
                 )
               }
             >
@@ -154,8 +154,8 @@ export function Header() {
                 to={`/shop/${cat.id}`}
                 className={({ isActive }) =>
                   cn(
-                    "border-b-2 py-1 text-[12.5px] font-semibold whitespace-nowrap transition-colors hover:text-navy xl:text-[13px]",
-                    isActive ? "border-[#f0c400] text-navy" : "border-transparent text-ink"
+                    "border-b-2 py-1.5 text-[13.5px] tracking-[-0.005em] whitespace-nowrap transition-colors hover:text-navy xl:text-sm",
+                    isActive ? "border-[#f0c400] font-semibold text-navy" : "border-transparent font-medium text-ink"
                   )
                 }
               >
@@ -179,7 +179,7 @@ export function Header() {
               className={cn(
                 "relative inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full border transition-colors duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-navy sm:w-[52px] sm:justify-start sm:p-0.5",
                 isDark
-                  ? "border-[#f0c400]/55 bg-[#121a2d] text-[#f0c400]"
+                  ? "border-[#f0c400]/55 bg-[#221c14] text-[#f0c400]"
                   : "border-line-strong bg-cream text-navy"
               )}
             >
@@ -300,7 +300,7 @@ export function Header() {
                 type="button"
                 onClick={() => setProfileModalOpen(true)}
                 data-testid="profile-open-btn"
-                className="btn-ivory-luminous inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full px-2.5 text-[12px] font-semibold text-navy-deep transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] hover:-translate-y-[0.5px] active:translate-y-0 active:scale-[0.97] focus-visible:outline-2 focus-visible:outline-navy sm:h-10 sm:px-3 sm:text-[13px]"
+                className="btn-ivory-luminous inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full px-3 text-[13px] font-semibold text-navy-deep transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] hover:-translate-y-[0.5px] active:translate-y-0 active:scale-[0.97] focus-visible:outline-2 focus-visible:outline-navy sm:h-10 sm:px-3.5 sm:text-sm"
                 title="View profile & VIP rewards"
                 aria-label={`Open profile and VIP rewards for ${user.fullName}`}
               >
@@ -314,7 +314,7 @@ export function Header() {
                 to="/login"
                 state={{ from: location.pathname }}
                 data-testid="auth-open-btn"
-                className="inline-flex h-9 shrink-0 items-center justify-center rounded-full px-2 font-sans text-[12.5px] font-semibold whitespace-nowrap text-navy transition-colors hover:bg-cream hover:text-navy-deep focus-visible:outline-2 focus-visible:outline-navy sm:h-10 sm:px-3 sm:text-[13px]"
+                className="inline-flex h-9 shrink-0 items-center justify-center rounded-full px-2.5 font-sans text-[13.5px] font-semibold whitespace-nowrap text-navy transition-colors hover:bg-cream hover:text-navy-deep focus-visible:outline-2 focus-visible:outline-navy sm:h-10 sm:px-3.5 sm:text-sm"
               >
                 Sign in
               </Link>
@@ -325,7 +325,7 @@ export function Header() {
               onClick={() => setWishlistDrawerOpen(true)}
               data-testid="wishlist-open-btn"
               aria-label={`Wishlist ${wishlistCount}, open saved wishlist`}
-              className="btn-ivory-luminous hidden h-10 shrink-0 items-center justify-center gap-1.5 rounded-full px-3 font-sans text-[13px] font-semibold tracking-[-0.01em] text-navy-deep transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] hover:-translate-y-[0.5px] active:translate-y-0 active:scale-[0.97] focus-visible:outline-2 focus-visible:outline-navy md:inline-flex"
+              className="btn-ivory-luminous hidden h-10 shrink-0 items-center justify-center gap-1.5 rounded-full px-3.5 font-sans text-sm font-semibold tracking-[-0.01em] text-navy-deep transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] hover:-translate-y-[0.5px] active:translate-y-0 active:scale-[0.97] focus-visible:outline-2 focus-visible:outline-navy md:inline-flex"
             >
               <Heart
                 className={cn(
@@ -338,7 +338,7 @@ export function Header() {
               <span
                 data-testid="wishlist-count"
                 className={cn(
-                  "tabular inline-flex h-5 min-w-5 items-center justify-center rounded-full px-1.5 font-sans text-[11px] font-bold transition-colors",
+                  "tabular inline-flex h-5 min-w-5 items-center justify-center rounded-full px-1.5 font-sans text-xs font-bold transition-colors",
                   wishlistCount > 0 ? "bg-navy/10 text-navy-deep" : "bg-cream text-muted"
                 )}
               >
@@ -351,7 +351,7 @@ export function Header() {
               onClick={() => setDrawerOpen(true)}
               data-testid="bag-open-btn"
               aria-label={`Bag ${totalCount}, open shopping bag`}
-              className="btn-ivory-luminous inline-flex h-9 shrink-0 items-center justify-center gap-1.5 rounded-full px-2.5 font-sans text-[12.5px] font-semibold tracking-[-0.01em] text-navy-deep transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] hover:-translate-y-[0.5px] active:translate-y-0 active:scale-[0.97] focus-visible:outline-2 focus-visible:outline-navy sm:h-10 sm:gap-2 sm:px-3.5 sm:text-[13px]"
+              className="btn-ivory-luminous inline-flex h-9 shrink-0 items-center justify-center gap-1.5 rounded-full px-3 font-sans text-[13.5px] font-semibold tracking-[-0.01em] text-navy-deep transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] hover:-translate-y-[0.5px] active:translate-y-0 active:scale-[0.97] focus-visible:outline-2 focus-visible:outline-navy sm:h-10 sm:gap-2 sm:px-4 sm:text-sm"
             >
               <ShoppingBag className="h-4 w-4 shrink-0 text-navy" strokeWidth={1.75} aria-hidden="true" />
               {/* The non-breaking space keeps the visible label ("Bag 0") a contiguous substring of the aria-label. */}
@@ -361,7 +361,7 @@ export function Header() {
                 data-testid="bag-count"
                 data-pulsing={bagPulsing ? "true" : "false"}
                 className={cn(
-                  "tabular relative inline-flex h-5 min-w-5 items-center justify-center rounded-full px-1.5 font-sans text-[11px] font-bold transition-colors",
+                  "tabular relative inline-flex h-5 min-w-5 items-center justify-center rounded-full px-1.5 font-sans text-xs font-bold transition-colors",
                   totalCount > 0 ? "bg-navy text-[#fdfbf7]" : "bg-cream text-muted",
                   bagPulsing && "animate-badge-pulse"
                 )}
@@ -387,12 +387,12 @@ export function Header() {
               <BrandLogo tone="light" />
             </DialogTitle>
             <DialogDescription className="mt-1 text-xs">
-              Explore ZipGrip worlds and region settings
+              Explore ZipGrip worlds and Dhaka delivery zones
             </DialogDescription>
           </div>
 
           <div className="border-b border-line px-5 py-4 sm:px-6">
-            <p className="mb-2 text-xs font-medium text-muted">Delivery hub</p>
+            <p className="mb-2 text-xs font-medium text-muted">Delivery coverage</p>
             <TenantSwitcher compact />
           </div>
 

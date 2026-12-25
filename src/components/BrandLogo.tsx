@@ -21,14 +21,14 @@ export function BrandLogo({ tone = "light", compactMobile = false, className }: 
         <polygon points="10,16 44,16 32,36 22,36 30,22 10,22" fill="var(--zg-highlight, #f0c400)" />
         <polygon
           points="39,4 20,44 52,44 52,37 31,37 42,14"
-          fill={tone === "dark" ? "#fdfbf7" : "var(--zg-accent, #173b82)"}
+          fill={tone === "dark" ? "#fdfbf7" : "var(--zg-logo-bolt, var(--zg-accent, #173b82))"}
         />
         <polygon points="27,44 22,60 33,44" fill="var(--zg-highlight, #f0c400)" />
       </svg>
       <span
         className={cn(
-          "font-bold tracking-[0.06em] whitespace-nowrap",
-          compactMobile ? "text-[13px] min-[410px]:text-[14px] sm:text-[15.5px]" : "text-[14px] sm:text-[15.5px]",
+          "font-bold tracking-[0.055em] whitespace-nowrap",
+          compactMobile ? "text-[13.5px] min-[410px]:text-[14.5px] sm:text-[16px]" : "text-[14.5px] sm:text-[16px]",
           tone === "dark" ? "text-surface" : "text-ink"
         )}
       >

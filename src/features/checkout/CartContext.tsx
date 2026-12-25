@@ -11,7 +11,7 @@ import {
 import { useQuery } from "@tanstack/react-query";
 import { clearServerCart, fetchCart, fetchProducts, mergeCart, replaceCart } from "@/lib/api/client";
 import { validateCouponCode, type AppliedCoupon } from "@/lib/api/coupons";
-import type { CartLineDto, Product } from "@/lib/api/catalogMeta";
+import { productQueryKey, type CartLineDto, type Product } from "@/lib/api/catalogMeta";
 import { useTenant } from "@/features/tenant/TenantContext";
 import { useNotifications } from "@/features/notifications/NotificationContext";
 import { useAuth } from "@/features/auth/AuthContext";
@@ -55,10 +55,10 @@ interface CartContextValue {
   promoError: string | null;
   applyPromoCode: (
     code: string,
-    deliveryZone?: "inside_metro" | "outside_metro"
+    zoneId?: string | null
   ) => Promise<boolean>;
   removePromoCode: () => void;
-  setPromoDeliveryZone: (zone: "inside_metro" | "outside_metro") => void;
+  setPromoZoneId: (zoneId: string | null) => void;
 }
 
 const CartContext = createContext<CartContextValue | null>(null);
@@ -183,9 +183,7 @@ export function CartProvider({ children }: { children: ReactNode }) {
   const [appliedCoupon, setAppliedCoupon] = useState<AppliedCoupon | null>(null);
   const [promoLoading, setPromoLoading] = useState(false);
   const [promoError, setPromoError] = useState<string | null>(null);
-  const [promoDeliveryZone, setPromoDeliveryZone] = useState<"inside_metro" | "outside_metro">(
-    "inside_metro"
-  );
+  const [promoZoneId, setPromoZoneId] = useState<string | null>(null);
 
   const activePromoCode =
     storedPromo.tenantId === tenantId ? storedPromo.code : loadStoredPromo(tenantId);
@@ -198,7 +196,7 @@ export function CartProvider({ children }: { children: ReactNode }) {
 
   // Shared catalog query: HomePage requests the same key so products load once per tenant.
   const productsQuery = useQuery({
-    queryKey: ["products", tenantId, "all"],
+    queryKey: productQueryKey(tenantId),
     queryFn: () => fetchProducts(tenantId),
     staleTime: 60_000,
   });
@@ -471,21 +469,21 @@ export function CartProvider({ children }: { children: ReactNode }) {
   }, [commitItems, tenantId]);
 
   const applyPromoCode = useCallback(
-    async (code: string, deliveryZone?: "inside_metro" | "outside_metro"): Promise<boolean> => {
+    async (code: string, zoneId?: string | null): Promise<boolean> => {
       const normalized = code.trim().toUpperCase();
       if (!normalized) {
         setPromoError("Enter a promo code to apply.");
         return false;
       }
-      const zone = deliveryZone ?? promoDeliveryZone;
-      if (deliveryZone) setPromoDeliveryZone(deliveryZone);
+      const activeZoneId = zoneId === undefined ? promoZoneId : zoneId;
+      if (zoneId !== undefined) setPromoZoneId(zoneId);
       setPromoLoading(true);
       setPromoError(null);
       try {
         const result = await validateCouponCode(tenantId, {
           code: normalized,
           items: rawItemsRef.current,
-          deliveryZone: zone,
+          zoneId: activeZoneId,
         });
         if (result.valid && result.coupon) {
           setStoredPromo({ tenantId, code: result.coupon.code });
@@ -506,7 +504,7 @@ export function CartProvider({ children }: { children: ReactNode }) {
         setPromoLoading(false);
       }
     },
-    [tenantId, promoDeliveryZone, activePromoCode, showToast]
+    [tenantId, promoZoneId, activePromoCode, showToast]
   );
 
   // Sync promo code when switching tenants
@@ -515,9 +513,10 @@ export function CartProvider({ children }: { children: ReactNode }) {
     setStoredPromo({ tenantId, code: saved });
     setAppliedCoupon(null);
     setPromoError(null);
+    setPromoZoneId(null);
   }, [tenantId]);
 
-  // Auto-revalidate active promo whenever bag contents or delivery zone change
+  // Auto-revalidate active promo whenever bag contents or the selected hub zone change
   useEffect(() => {
     if (!activePromoCode) {
       setAppliedCoupon(null);
@@ -531,7 +530,7 @@ export function CartProvider({ children }: { children: ReactNode }) {
     void validateCouponCode(tenantId, {
       code: activePromoCode,
       items: rawItems,
-      deliveryZone: promoDeliveryZone,
+      zoneId: promoZoneId,
     }).then((result) => {
       if (cancelled) return;
       if (result.valid && result.coupon) {
@@ -545,7 +544,7 @@ export function CartProvider({ children }: { children: ReactNode }) {
     return () => {
       cancelled = true;
     };
-  }, [tenantId, activePromoCode, rawItems, promoDeliveryZone]);
+  }, [tenantId, activePromoCode, rawItems, promoZoneId]);
 
   const items = useMemo<HydratedCartItem[]>(() => {
     if (!products) return [];
@@ -589,7 +588,7 @@ export function CartProvider({ children }: { children: ReactNode }) {
       promoError,
       applyPromoCode,
       removePromoCode,
-      setPromoDeliveryZone,
+      setPromoZoneId,
     }),
     [
       items,

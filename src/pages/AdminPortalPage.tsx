@@ -7,6 +7,7 @@ import {
   Barcode,
   Check,
   Lock,
+  MapPin,
   Package,
   RefreshCw,
   ScanBarcode,
@@ -27,7 +28,7 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { fetchProducts } from "@/lib/api/client";
-import type { Product } from "@/lib/api/catalogMeta";
+import { formatZoneEta, productQueryKey, type Product } from "@/lib/api/catalogMeta";
 import { resolveProductImageUrl } from "@/lib/mediaAssets";
 import {
   claimInitialAdmin,
@@ -37,6 +38,7 @@ import {
   fetchBootstrapStatus,
   formatRoleLabel,
   isStaffRole,
+  updateAdminHubZone,
   updateAdminOrderStatus,
   updateAdminProduct,
   updateAdminUserRole,
@@ -51,7 +53,7 @@ import { useTenant } from "@/features/tenant/TenantContext";
 import { useAuth } from "@/features/auth/AuthContext";
 import { useCart } from "@/features/checkout/CartContext";
 
-type ConsoleTab = "overview" | "orders" | "catalog" | "users";
+type ConsoleTab = "overview" | "orders" | "catalog" | "zones" | "users";
 
 export function AdminPortalPage() {
   const { tenantId, tenant } = useTenant();
@@ -69,6 +71,7 @@ export function AdminPortalPage() {
 
   const [editingPrice, setEditingPrice] = useState<Record<number, string>>({});
   const [editingTag, setEditingTag] = useState<Record<number, string>>({});
+  const [editingZoneFee, setEditingZoneFee] = useState<Record<string, string>>({});
   const [scannerOpen, setScannerOpen] = useState(false);
   const [auditedProductId, setAuditedProductId] = useState<number | null>(null);
   const [barcodeProduct, setBarcodeProduct] = useState<Product | null>(null);
@@ -95,6 +98,7 @@ export function AdminPortalPage() {
   if (canOverview) availableTabs.push({ id: "overview", label: "Overview", icon: BarChart3 });
   if (canOrders) availableTabs.push({ id: "orders", label: "Orders", icon: ShoppingBag });
   if (canCatalog) availableTabs.push({ id: "catalog", label: "Catalog", icon: Package });
+  if (canCatalog) availableTabs.push({ id: "zones", label: "Delivery Zones", icon: MapPin });
   if (canUsers) availableTabs.push({ id: "users", label: "Users & Roles", icon: Users });
 
   useEffect(() => {
@@ -116,8 +120,9 @@ export function AdminPortalPage() {
   });
 
   const productsQuery = useQuery({
-    queryKey: ["products", tenantId, "all"],
+    queryKey: productQueryKey(tenantId),
     queryFn: () => fetchProducts(tenantId),
+    staleTime: 60_000,
     enabled: canCatalog && tab === "catalog",
   });
 
@@ -183,6 +188,29 @@ export function AdminPortalPage() {
     },
     onError: (err) => {
       showToast(err instanceof Error ? err.message : "Could not update user role");
+    },
+  });
+
+  const zoneMutation = useMutation({
+    mutationFn: ({
+      zoneId,
+      patch,
+    }: {
+      zoneId: string;
+      patch: { active?: boolean; deliveryFee?: number };
+    }) => updateAdminHubZone(tenantId, getAccessToken() ?? "", zoneId, patch),
+    onSuccess: (_hub, vars) => {
+      void queryClient.invalidateQueries({ queryKey: ["tenant-config", tenantId] });
+      void queryClient.invalidateQueries({ queryKey: ["tenants"] });
+      setEditingZoneFee((prev) => {
+        const next = { ...prev };
+        delete next[vars.zoneId];
+        return next;
+      });
+      showToast("Updated Dhaka special delivery zone");
+    },
+    onError: (err) => {
+      showToast(err instanceof Error ? err.message : "Could not update delivery zone");
     },
   });
 
@@ -918,6 +946,106 @@ export function AdminPortalPage() {
                             Save
                           </Button>
                         </div>
+                      </TableCell>
+                    </TableRow>
+                  );
+                })}
+              </TableBody>
+            </Table>
+          </section>
+        )}
+
+        {/* Delivery Zones Tab (Dynamic Dhaka Special-Zone Control) */}
+        {tab === "zones" && (
+          <section className="mt-6 space-y-5" data-testid="admin-zones-panel">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="font-sans text-lg font-semibold text-navy-deep">
+                  {tenant.regionLabel} Special Delivery Zones ({(tenant.hub?.zones ?? []).length})
+                </h2>
+                <p className="mt-0.5 font-sans text-xs text-secondary">
+                  Toggle active zones or tune delivery fees live without restarting the server.
+                </p>
+              </div>
+              <span className="rounded-full border border-line bg-cream px-3 py-1 font-sans text-xs font-medium text-navy">
+                Operating hours: {tenant.hub?.operatingHours ?? "8:00 AM – 10:00 PM"}
+              </span>
+            </div>
+
+            <Table className="min-w-[700px]">
+              <TableHeader>
+                <TableRow className="hover:bg-transparent">
+                  <TableHead>Special zone</TableHead>
+                  <TableHead>Covered areas</TableHead>
+                  <TableHead>ETA / Cutoff</TableHead>
+                  <TableHead>Delivery fee ({tenant.currencySymbol})</TableHead>
+                  <TableHead>Status</TableHead>
+                  <TableHead className="text-right">Action</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {(tenant.hub?.zones ?? []).map((zone) => {
+                  const draftFee = editingZoneFee[zone.id] ?? String(zone.deliveryFee);
+                  const feeNum = Number(draftFee);
+                  const dirty = Number.isFinite(feeNum) && feeNum > 0 && Math.round(feeNum) !== zone.deliveryFee;
+                  return (
+                    <TableRow key={zone.id}>
+                      <TableCell className="font-semibold text-navy-deep">{zone.name}</TableCell>
+                      <TableCell className="text-xs text-secondary">
+                        {zone.areas.join(", ")}
+                      </TableCell>
+                      <TableCell className="tabular text-xs text-secondary">
+                        {formatZoneEta(zone)} · {zone.sameDayCutoff}
+                      </TableCell>
+                      <TableCell>
+                        <Input
+                          type="number"
+                          min={1}
+                          max={100000}
+                          aria-label={`Delivery fee for ${zone.name}`}
+                          value={draftFee}
+                          onChange={(e) =>
+                            setEditingZoneFee((prev) => ({ ...prev, [zone.id]: e.target.value }))
+                          }
+                          className="h-9 w-24"
+                        />
+                      </TableCell>
+                      <TableCell>
+                        <button
+                          type="button"
+                          disabled={zoneMutation.isPending}
+                          onClick={() =>
+                            zoneMutation.mutate({
+                              zoneId: zone.id,
+                              patch: { active: !zone.active },
+                            })
+                          }
+                          className={cn(
+                            "rounded-full border px-3 py-1 font-sans text-xs font-semibold transition-colors",
+                            zone.active
+                              ? "border-emerald-700/25 bg-emerald-50 text-emerald-800 hover:bg-emerald-100"
+                              : "border-danger/30 bg-danger-bg text-danger hover:bg-danger/10"
+                          )}
+                        >
+                          {zone.active ? "Active" : "Paused"}
+                        </button>
+                      </TableCell>
+                      <TableCell className="text-right">
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant={dirty ? "gold" : "outline"}
+                          disabled={!dirty || zoneMutation.isPending}
+                          onClick={() =>
+                            zoneMutation.mutate({
+                              zoneId: zone.id,
+                              patch: { deliveryFee: Math.round(feeNum) },
+                            })
+                          }
+                        >
+                          <Check className="h-3.5 w-3.5" aria-hidden="true" />
+                          Save
+                        </Button>
                       </TableCell>
                     </TableRow>
                   );

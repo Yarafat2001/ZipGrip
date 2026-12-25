@@ -182,11 +182,16 @@ test.describe("Responsive storefront, local media, and WCAG AA", () => {
     });
   }
 
-  test("Home renders the real API catalog, bundles flag, and per-tenant bags", async ({
+  test("Home renders the real API catalog, Dhaka special zones badge, bundles, and bag", async ({
     page,
   }) => {
     const issues = trackPageErrors(page);
     await page.goto("/", { waitUntil: "networkidle" });
+
+    // Dhaka-only special-zone operational mode: no multi-hub switcher dropdown; shows Dhaka badge.
+    await expect(page.getByTestId("dhaka-zone-badge")).toBeVisible();
+    await expect(page.getByTestId("dhaka-zone-badge")).toContainText("Dhaka City");
+    await expect(page.getByTestId("tenant-switcher")).toHaveCount(0);
 
     // Featured products come from GET /api/v1/products (slugs resolve to tenant-scoped ids).
     const featuredLink = page
@@ -219,24 +224,13 @@ test.describe("Responsive storefront, local media, and WCAG AA", () => {
     await page.keyboard.press("Escape");
     await expect(page.getByTestId("cart-drawer")).toHaveCount(0);
 
-    // Switching to Chattogram loads its config (bundles_enabled = false → section unmounts).
-    await page.getByTestId("tenant-switcher").selectOption("zipgrip-chattogram");
-    await expect(page.getByText(/CHATTOGRAM & NATIONWIDE/).first()).toBeVisible();
-    await expect(page.getByTestId("bundles-section")).toHaveCount(0);
-    await expect(page.getByText("Curated sets")).toHaveCount(0);
+    // Stale multi-city tenant ids in localStorage self-heal cleanly back to Dhaka.
+    await page.evaluate(() => localStorage.setItem("zipgrip_tenant_id", "zipgrip-chattogram"));
+    await page.reload({ waitUntil: "networkidle" });
     await expect
       .poll(() => page.evaluate(() => localStorage.getItem("zipgrip_tenant_id")))
-      .toBe("zipgrip-chattogram");
-    await expect(
-      page.getByRole("link", { name: "Dutch Process Cocoa Powder", exact: true }).first()
-    ).toHaveAttribute("href", "/product/101");
-    // Bags are isolated per tenant: Chattogram starts empty.
-    await expect(page.getByTestId("bag-count")).toHaveText("0");
-
-    // Switching back re-enables Dhaka's bundles and restores its persisted bag.
-    await page.getByTestId("tenant-switcher").selectOption("zipgrip-dhaka");
+      .toBe("zipgrip-dhaka");
     await expect(page.getByTestId("bundles-section")).toBeVisible();
-    await expect(page.getByTestId("bundles-section").getByRole("article")).toHaveCount(3);
     await expect(page.getByTestId("bag-count")).toHaveText("3");
 
     expect(issues).toEqual([]);
@@ -379,15 +373,17 @@ test("Checkout validates, applies promo + gift wrap, charges server pricing, and
   await expect(page.getByRole("radio", { name: /bKash/ })).toBeDisabled();
   await expect(page.getByRole("radio", { name: /Card or Online Payment/ })).toBeDisabled();
 
-  // Delivery zone changes the fee live.
-  await page.getByRole("radio", { name: /Outside Dhaka Metro/ }).check();
-  await expect(page.getByTestId("summary-delivery")).toHaveText("৳130");
-  await expect(page.getByTestId("summary-total")).toHaveText("৳980");
-  await page.getByRole("radio", { name: /Inside Dhaka Metro/ }).check();
+  // Dhaka special delivery zone changes the fee live.
+  await expect(page.getByTestId("special-zones-list")).toBeVisible();
+  await page.getByTestId("zone-option-dhaka-uttara").locator("input[type='radio']").check();
+  await expect(page.getByTestId("summary-delivery")).toHaveText("৳100");
+  await expect(page.getByTestId("summary-total")).toHaveText("৳950");
+  await page.getByTestId("zone-option-dhaka-dhanmondi").locator("input[type='radio']").check();
   await expect(page.getByTestId("summary-delivery")).toHaveText("৳80");
   await expect(page.getByTestId("summary-total")).toHaveText("৳930");
 
-  // Invalid submit is blocked client-side with no network call.
+  // Clear area so client-side validation exercises required fields with zero network calls.
+  await page.locator("#checkout-area").fill("");
   let orderPosts = 0;
   page.on("request", (req) => {
     if (req.url().endsWith("/api/v1/orders") && req.method() === "POST") orderPosts += 1;
@@ -397,7 +393,6 @@ test("Checkout validates, applies promo + gift wrap, charges server pricing, and
   await expect(page.locator("#err-phone")).toHaveText("Enter a valid 10+ digit mobile number.");
   await expect(page.locator("#err-address")).toHaveText("Street address is required.");
   await expect(page.locator("#err-area")).toHaveText("Area or Thana is required.");
-  await expect(page.locator("#err-district")).toHaveText("Select a delivery district.");
   expect(orderPosts).toBe(0);
 
   await page.locator("#checkout-name").fill("Amina Rahman");
@@ -460,10 +455,13 @@ test("Checkout validates, applies promo + gift wrap, charges server pricing, and
   const headers = orderResponse.request().headers();
   expect(headers["x-tenant-id"]).toBe("zipgrip-dhaka");
   expect(headers["x-cart-id"]).toMatch(/^[A-Za-z0-9_-]{16,64}$/);
+  expect(headers["idempotency-key"]).toMatch(/^ord_[A-Za-z0-9_.:-]{8,}$/);
 
   const order = await orderResponse.json();
   expect(order.tenantId).toBe("zipgrip-dhaka");
   expect(order.status).toBe("Confirmed");
+  expect(order.deliveryZoneId).toBe("dhaka-dhanmondi");
+  expect(order.deliveryZoneName).toBe("Dhanmondi · Mohammadpur");
   expect(order.subtotal).toBe(850);
   expect(order.deliveryFee).toBe(80);
   expect(order.giftWrapFee).toBe(180);
@@ -527,6 +525,9 @@ test("Auth validates, logs in, refreshes after reload, signs out, and registers"
   await expect(
     page.getByRole("heading", { level: 1, name: "Sign in to ZipGrip" })
   ).toBeVisible();
+  await expect(page.getByTestId("auth-dhaka-zones-preview")).toBeVisible();
+  await expect(page.getByTestId("auth-page-login")).toContainText("ZipGrip Dhaka");
+  await expect(page.getByTestId("auth-page-login")).not.toContainText("Chattogram");
 
   // Client-side validation, and no duplicated alert banner.
   await page.getByTestId("auth-submit-btn").click();
@@ -658,6 +659,13 @@ test("Auth validates, logs in, refreshes after reload, signs out, and registers"
   await page.locator("#auth-name").fill("E2E Shopper");
   await page.locator("#auth-email").fill(email);
   await page.locator("#auth-password").fill("FreshPass123");
+  await page.locator("#auth-confirm-password").fill("DifferentPass123");
+  await page.getByTestId("auth-submit-btn").click();
+  await expect(page.locator("#auth-confirm-password-error")).toHaveText(
+    "Passwords do not match."
+  );
+
+  await page.locator("#auth-confirm-password").fill("FreshPass123");
   const register = page.waitForResponse(
     (res) => res.url().includes("/api/v1/auth/register") && res.request().method() === "POST"
   );
@@ -887,6 +895,10 @@ test("Admin console claims the first administrator and exposes staff tabs", asyn
       page.getByRole("heading", { name: "Manage catalog (21 items)" })
     ).toBeVisible();
 
+    await page.getByTestId("admin-tab-zones").click();
+    await expect(page.getByTestId("admin-zones-panel")).toBeVisible();
+    await expect(page.getByTestId("admin-zones-panel")).toContainText("Gulshan · Banani · Baridhara");
+
     await page.getByTestId("admin-tab-users").click();
     await expect(page.getByRole("columnheader", { name: "Assigned role" })).toBeVisible();
     await expect(page.getByText("E2E Administrator").first()).toBeVisible();
@@ -956,6 +968,64 @@ test("WCAG AA audit passes for catalog, cart drawer, auth, checkout, and mobile 
   await expectNoHorizontalOverflow(page, "mobile menu open at 375px");
   await page.keyboard.press("Escape");
   await expect(page.getByRole("dialog")).toHaveCount(0);
+
+  expect(issues).toEqual([]);
+});
+
+test("Dark mode persists and passes WCAG AA across home, catalog, cart drawer, and auth", async ({
+  page,
+}) => {
+  const issues = trackPageErrors(page);
+  const audit = async (label: string) => {
+    const results = await new AxeBuilder({ page }).withTags(AXE_TAGS).analyze();
+    expect(formatViolations(results.violations), `${label} dark-mode axe violations`).toEqual([]);
+  };
+
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.goto("/", { waitUntil: "networkidle" });
+
+  // Toggle dark mode via header switch and confirm document tokens & persistence.
+  const themeBtn = page.getByTestId("theme-toggle-btn");
+  await themeBtn.click();
+  await expect(themeBtn).toHaveAttribute("aria-checked", "true");
+  await expect
+    .poll(() =>
+      page.evaluate(() => ({
+        theme: document.documentElement.dataset.theme,
+        hasDarkClass: document.documentElement.classList.contains("dark"),
+        bg: getComputedStyle(document.body).backgroundColor,
+      }))
+    )
+    .toEqual({
+      theme: "dark",
+      hasDarkClass: true,
+      bg: "rgb(15, 13, 11)",
+    });
+
+  await audit("home");
+
+  await page.goto("/shop", { waitUntil: "networkidle" });
+  await expect(page.getByTestId("result-count")).toHaveText("21 products to discover");
+  await audit("catalog");
+
+  const putDone = page.waitForResponse(
+    (res) => res.url().includes("/api/v1/cart") && res.request().method() === "PUT" && res.ok()
+  );
+  await page.getByRole("button", { name: "Add Dutch Process Cocoa Powder to bag" }).click();
+  await putDone;
+  await page.getByTestId("bag-open-btn").click();
+  await expect(page.getByTestId("cart-drawer")).toBeVisible();
+  await audit("cart drawer");
+  await page.keyboard.press("Escape");
+  await expect(page.getByTestId("cart-drawer")).toHaveCount(0);
+
+  await page.goto("/login", { waitUntil: "networkidle" });
+  await expect(page.getByTestId("auth-page-login")).toBeVisible();
+  await audit("login");
+
+  await page.goto("/register", { waitUntil: "networkidle" });
+  await expect(page.getByTestId("auth-page-register")).toBeVisible();
+  await audit("register");
 
   expect(issues).toEqual([]);
 });

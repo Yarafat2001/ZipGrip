@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ArrowLeft,
   Bell,
@@ -15,7 +15,7 @@ import { fetchProduct, fetchProducts } from "@/lib/api/client";
 import { fetchProductReviews } from "@/lib/api/reviews";
 import type { RestockAlertConfirmationDto } from "@/lib/api/restockAlerts";
 import { ApiProblemError } from "@/lib/api/problemDetails";
-import { CATEGORIES } from "@/lib/api/catalogMeta";
+import { CATEGORIES, productQueryKey, type Product } from "@/lib/api/catalogMeta";
 import { Button } from "@/components/ui/button";
 import { formatMoney } from "@/lib/utils";
 import { resolveProductImageUrl } from "@/lib/mediaAssets";
@@ -35,6 +35,7 @@ const MAX_QTY = 20;
 export function ProductDetailPage() {
   const { productId } = useParams<{ productId: string }>();
   const navigate = useNavigate();
+  const queryClient = useQueryClient();
   const { tenantId, tenant } = useTenant();
   const { addItem, setDrawerOpen, showToast } = useCart();
   const { isComparing, toggleItem: toggleCompare } = useCompare();
@@ -53,6 +54,10 @@ export function ProductDetailPage() {
     queryFn: () => fetchProduct(tenantId, numericId),
     enabled: validId,
     retry: false,
+    placeholderData: () =>
+      queryClient
+        .getQueryData<Product[]>(productQueryKey(tenantId))
+        ?.find((p) => p.id === numericId),
   });
 
   const { data: reviewsData } = useQuery({
@@ -63,10 +68,10 @@ export function ProductDetailPage() {
   });
 
   const { data: catalogProducts = [] } = useQuery({
-    queryKey: ["products", tenantId, "all"],
+    queryKey: productQueryKey(tenantId),
     queryFn: () => fetchProducts(tenantId),
+    staleTime: 60_000,
     enabled: scannerOpen,
-    staleTime: 30_000,
   });
 
   if (!validId || (isError && error instanceof ApiProblemError && error.status === 404)) {

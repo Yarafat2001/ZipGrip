@@ -88,7 +88,7 @@ export function BundlesSection() {
 
   return (
     <section
-      className="border-y border-line bg-cream py-16 sm:py-20"
+      className="border-y border-line bg-cream py-16 dark:bg-[#14110e] sm:py-20"
       aria-labelledby="bundles-heading"
       data-testid="bundles-section"
     >
@@ -115,7 +115,7 @@ export function BundlesSection() {
             return (
               <article
                 key={bundle.id}
-                className="group flex flex-col overflow-hidden rounded-xl border border-line bg-surface transition-all duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] hover:-translate-y-0.5 hover:border-line-strong"
+                className="group flex flex-col overflow-hidden rounded-xl border border-line bg-surface transition-all duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] hover:-translate-y-0.5 hover:border-line-strong dark:bg-[#1c1814] dark:shadow-[0_14px_34px_rgba(4,3,2,0.48)] dark:hover:border-[#f0c400]/38"
               >
                 <div className="relative aspect-[16/10] w-full overflow-hidden bg-cream">
                   <img

@@ -48,7 +48,7 @@ export async function validateCouponCode(
   payload: {
     code: string;
     items: Array<{ productId: number; quantity: number }>;
-    deliveryZone?: "inside_metro" | "outside_metro";
+    zoneId?: string | null;
   }
 ): Promise<ValidateCouponResult> {
   const response = await fetch(`${API_BASE_URL}/api/v1/coupons/validate`, {
@@ -58,7 +58,11 @@ export async function validateCouponCode(
       "Content-Type": "application/json",
       Accept: "application/json",
     },
-    body: JSON.stringify(payload),
+    body: JSON.stringify({
+      code: payload.code,
+      items: payload.items,
+      ...(payload.zoneId ? { zoneId: payload.zoneId } : {}),
+    }),
   });
 
   if (!response.ok) {

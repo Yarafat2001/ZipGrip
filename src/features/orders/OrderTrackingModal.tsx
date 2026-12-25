@@ -437,7 +437,9 @@ export function OrderTrackingModal() {
                     <p className="mt-0.5 flex items-center gap-1 text-xs text-secondary sm:justify-end">
                       <MapPin className="h-3.5 w-3.5 shrink-0 text-muted" strokeWidth={1.5} aria-hidden="true" />
                       <span>
-                        {order.deliveryArea} · {order.courierName}
+                        {order.deliveryZoneName
+                          ? `${order.deliveryZoneName} · ${order.deliveryArea}`
+                          : `${order.deliveryArea} · ${order.courierName}`}
                       </span>
                     </p>
                   </div>

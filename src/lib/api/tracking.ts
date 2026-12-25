@@ -27,6 +27,10 @@ export interface OrderTrackingDto {
   stageIndex: number;
   deliveryArea: string;
   deliveryZone: "inside_metro" | "outside_metro";
+  /** Hub special zone the order was placed for (null for legacy metro orders). */
+  deliveryZoneId?: string | null;
+  deliveryZoneName?: string | null;
+  hubName?: string | null;
   estimatedWindow: string;
   courierName: string;
   items: OrderItemSummaryDto[];

@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useParams, useSearchParams } from "react-router-dom";
-import { keepPreviousData, useQuery } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { Search, SlidersHorizontal, X } from "lucide-react";
 import { fetchProducts } from "@/lib/api/client";
-import { CATEGORIES, HERO_MEDIA } from "@/lib/api/catalogMeta";
+import { CATEGORIES, HERO_MEDIA, productQueryKey } from "@/lib/api/catalogMeta";
 import {
   ARTISAN_MATERIALS,
   GOLD_FINISHES,
@@ -67,6 +67,8 @@ export function CatalogPage() {
     [setSearchParams]
   );
 
+  // One shared, cached full-catalog request per tenant. Category, subcategory and
+  // search filter client-side instantly, so switching views never re-fetches or flickers.
   const {
     data: rawProducts,
     isLoading,
@@ -74,17 +76,30 @@ export function CatalogPage() {
     isError,
     refetch,
   } = useQuery({
-    queryKey: ["products", tenantId, activeCategory, subcategory, search],
-    queryFn: () =>
-      fetchProducts(tenantId, {
-        category: activeCategory,
-        subcategory,
-        search,
-      }),
-    placeholderData: keepPreviousData,
+    queryKey: productQueryKey(tenantId),
+    queryFn: () => fetchProducts(tenantId),
+    staleTime: 60_000,
   });
 
-  const baseProducts = useMemo(() => rawProducts ?? [], [rawProducts]);
+  const baseProducts = useMemo(() => {
+    const all = rawProducts ?? [];
+    const catLower = activeCategory.toLowerCase();
+    const subLower = subcategory.toLowerCase();
+    const query = search.trim().toLowerCase();
+    return all.filter((product) => {
+      if (catLower !== "all" && product.categoryId.toLowerCase() !== catLower) return false;
+      if (subLower !== "all" && product.subcategory.toLowerCase() !== subLower) return false;
+      if (
+        query &&
+        !`${product.name} ${product.description} ${product.tag} ${product.subcategory}`
+          .toLowerCase()
+          .includes(query)
+      ) {
+        return false;
+      }
+      return true;
+    });
+  }, [rawProducts, activeCategory, subcategory, search]);
 
   const facetCounts = useMemo(
     () => countFacetOptions(baseProducts),
@@ -211,8 +226,8 @@ export function CatalogPage() {
 
   const filterButtonClass = (active: boolean) =>
     active
-      ? "btn-gold-luminous inline-flex h-9 shrink-0 items-center rounded-full px-4 text-xs font-bold tracking-[0.02em] text-[#0e172a] transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] hover:-translate-y-[0.5px] active:translate-y-0 active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-navy"
-      : "btn-ivory-luminous inline-flex h-9 shrink-0 items-center rounded-full px-4 text-xs font-semibold tracking-[0.015em] text-secondary transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] hover:-translate-y-[0.5px] hover:text-navy-deep active:translate-y-0 active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-navy";
+      ? "btn-gold-luminous inline-flex h-9.5 shrink-0 items-center rounded-full px-4 text-[13.5px] font-semibold tracking-[0.01em] text-[#0e172a] transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] hover:-translate-y-[0.5px] active:translate-y-0 active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-navy"
+      : "btn-ivory-luminous inline-flex h-9.5 shrink-0 items-center rounded-full px-4 text-[13.5px] font-medium tracking-[0.005em] text-secondary transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] hover:-translate-y-[0.5px] hover:text-navy-deep active:translate-y-0 active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-navy";
 
   return (
     <div className="mx-auto max-w-[1320px] px-3 py-6 sm:px-6 sm:py-12">
@@ -234,17 +249,17 @@ export function CatalogPage() {
           <p className="kicker-editorial text-gold-soft">
             {categoryMeta?.kicker ?? "All six worlds"}
           </p>
-          <h1 className="mt-3 font-sans text-[clamp(2.35rem,4.7vw,3.45rem)] font-medium leading-[1.06] tracking-[-0.022em] text-surface [text-shadow:0_2px_18px_rgba(8,14,26,0.35)]">
+          <h1 className="mt-3 font-serif text-[clamp(2.35rem,4.7vw,3.45rem)] font-medium leading-[1.06] tracking-[-0.022em] text-surface [text-shadow:0_2px_18px_rgba(8,14,26,0.35)]">
             {categoryMeta?.name ?? "The complete collection"}
           </h1>
-          <p className="mt-3 max-w-md text-[15px] leading-[1.78] text-[#f9f6f0]">
+          <p className="mt-3 max-w-md text-[15px] leading-[1.75] text-[#f9f6f0] sm:text-base">
             {categoryMeta?.description ??
               "Discover thoughtful everyday finds for your kitchen, rituals, style, home, family, and celebrations."}
           </p>
         </div>
       </div>
 
-      <p className="mb-7 bg-cream px-6 py-5 font-sans text-[19px] font-medium italic leading-[1.55] text-navy sm:text-[21px]">
+      <p className="mb-7 rounded-xl bg-cream px-6 py-5 font-serif text-[19px] font-medium italic leading-[1.5] text-navy sm:text-[21px]">
         {categoryMeta?.audience ??
           "For every version of you — room for your rituals, your home, your style, and the people you love."}
       </p>

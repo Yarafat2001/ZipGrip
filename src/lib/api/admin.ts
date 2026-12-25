@@ -1,6 +1,6 @@
 import { ApiProblemError, type ProblemDetails } from "./problemDetails";
 import type { OrderTrackingDto } from "./tracking";
-import type { Product } from "./catalogMeta";
+import type { Hub, Product } from "./catalogMeta";
 
 export type UserRole = "customer" | "support" | "manager" | "admin";
 
@@ -245,4 +245,23 @@ export async function updateAdminUserRole(
   );
   if (!res.ok) throw await parseError(res, "Unable to update user role");
   return (await res.json()) as AdminUserDto;
+}
+
+export async function updateAdminHubZone(
+  tenantId: string,
+  accessToken: string,
+  zoneId: string,
+  patch: { active?: boolean; deliveryFee?: number }
+): Promise<Hub> {
+  const res = await fetch(
+    `${API_BASE_URL}/api/v1/admin/hub/zones/${encodeURIComponent(zoneId)}`,
+    {
+      method: "PATCH",
+      credentials: "include",
+      headers: { ...authHeaders(tenantId, accessToken), "Content-Type": "application/json" },
+      body: JSON.stringify(patch),
+    }
+  );
+  if (!res.ok) throw await parseError(res, "Unable to update delivery zone");
+  return (await res.json()) as Hub;
 }

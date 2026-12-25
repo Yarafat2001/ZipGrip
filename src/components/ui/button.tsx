@@ -18,9 +18,9 @@ const buttonVariants = cva(
           "bg-transparent text-secondary hover:translate-y-0 hover:bg-cream hover:text-ink",
       },
       size: {
-        sm: "h-8.5 px-3.5 text-xs",
-        md: "h-10 px-5 text-xs tracking-[0.03em]",
-        lg: "h-11 px-7 text-xs uppercase tracking-[0.08em]",
+        sm: "h-9 px-3.5 text-[13px]",
+        md: "h-10 px-5 text-sm tracking-[0.015em]",
+        lg: "h-11 px-7 text-[13.5px] uppercase tracking-[0.06em]",
         icon: "h-9 w-9 p-0",
       },
     },

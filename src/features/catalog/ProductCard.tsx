@@ -43,7 +43,7 @@ export function ProductCard({
         data-testid={`product-card-${product.slug}`}
         className="product-card-hover group flex h-full min-w-0 flex-col overflow-hidden rounded-xl border border-line bg-surface p-2.5 transition-all duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] hover:-translate-y-1 hover:border-line-strong sm:p-3"
       >
-        <div className="relative aspect-[4/3] w-full overflow-hidden rounded-lg bg-cream">
+        <div className="relative aspect-[4/3] w-full overflow-hidden rounded-lg bg-cream dark:ring-1 dark:ring-inset dark:ring-white/10">
           <Link
             to={`/product/${product.id}`}
             className="block h-full w-full focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-navy"
@@ -104,7 +104,7 @@ export function ProductCard({
             onClick={() => setQuickViewOpen(true)}
             aria-label={`Quick view ${product.name}`}
             data-testid={`quick-view-trigger-${product.id}`}
-            className="hidden sm:flex sm:absolute sm:inset-x-2.5 sm:bottom-2.5 sm:z-10 sm:h-9 sm:translate-y-2 sm:items-center sm:justify-center sm:gap-1.5 sm:rounded-full sm:border sm:border-line-strong/80 sm:bg-surface/95 sm:font-sans sm:text-[11px] sm:font-semibold sm:tracking-[0.06em] sm:text-navy-deep sm:opacity-0 sm:shadow-[0_8px_22px_rgba(14,24,40,0.16)] sm:backdrop-blur-md sm:transition-all sm:duration-200 sm:ease-[cubic-bezier(0.22,1,0.36,1)] sm:hover:border-[#d4ab00] sm:hover:bg-[#f0c400] sm:hover:text-[#0e172a] sm:group-hover:translate-y-0 sm:group-hover:opacity-100 sm:group-focus-within:translate-y-0 sm:group-focus-within:opacity-100 sm:focus-visible:translate-y-0 sm:focus-visible:opacity-100 sm:focus-visible:outline-2 sm:focus-visible:outline-navy"
+            className="hidden sm:flex sm:absolute sm:inset-x-2.5 sm:bottom-2.5 sm:z-10 sm:h-9 sm:translate-y-2 sm:items-center sm:justify-center sm:gap-1.5 sm:rounded-full sm:border sm:border-line-strong/80 sm:bg-surface/95 sm:font-sans sm:text-xs sm:font-semibold sm:tracking-[0.04em] sm:text-navy-deep sm:opacity-0 sm:shadow-[0_8px_22px_rgba(14,24,40,0.16)] sm:backdrop-blur-md sm:transition-all sm:duration-200 sm:ease-[cubic-bezier(0.22,1,0.36,1)] sm:hover:border-[#d4ab00] sm:hover:bg-[#f0c400] sm:hover:text-[#0e172a] sm:group-hover:translate-y-0 sm:group-hover:opacity-100 sm:group-focus-within:translate-y-0 sm:group-focus-within:opacity-100 sm:focus-visible:translate-y-0 sm:focus-visible:opacity-100 sm:focus-visible:outline-2 sm:focus-visible:outline-navy"
           >
             <Eye className="h-3.5 w-3.5" strokeWidth={1.7} aria-hidden="true" />
             Quick view
@@ -112,19 +112,19 @@ export function ProductCard({
         </div>
 
         <div className="flex min-w-0 flex-1 flex-col pt-3 pb-0.5 sm:pt-3.5">
-          <p className="flex items-center gap-1.5 truncate font-sans text-[11px] font-medium text-muted sm:text-[12px]">
+          <p className="flex items-center gap-1.5 truncate font-sans text-xs font-medium text-muted">
             <span className="truncate text-navy/85">{categoryName}</span>
             <span aria-hidden="true">·</span>
             <span className="truncate">{product.tag}</span>
           </p>
 
-          <h3 className="mt-1.5 line-clamp-2 min-h-[2.6em] font-serif text-[15px] font-medium leading-[1.3] tracking-[-0.012em] text-ink sm:text-[18px]">
+          <h3 className="mt-1.5 line-clamp-2 min-h-[2.6em] font-serif text-[16px] font-medium leading-[1.3] tracking-[-0.012em] text-ink sm:text-[19px]">
             <Link to={`/product/${product.id}`} className="transition-colors hover:text-navy hover:underline">
               {product.name}
             </Link>
           </h3>
 
-          <p className="mt-1 line-clamp-2 min-h-[2.95em] font-sans text-[12px] leading-[1.5] text-secondary sm:text-[13px] sm:leading-[1.55]">
+          <p className="mt-1 line-clamp-2 min-h-[2.95em] font-sans text-[13px] leading-[1.55] text-secondary sm:text-sm sm:leading-[1.55]">
             {product.description}
           </p>
 
@@ -155,7 +155,7 @@ export function ProductCard({
                 type="button"
                 variant="gold"
                 size="sm"
-                className="order-3 h-8.5 w-full shrink-0 px-3.5 font-sans text-[11px] sm:h-9 sm:w-auto"
+                className="order-3 h-9 w-full shrink-0 px-3.5 font-sans text-xs tracking-[0.05em] sm:w-auto"
                 onClick={() => addItem(product.id, 1)}
                 aria-label={`Add ${product.name} to bag`}
               >
@@ -168,7 +168,7 @@ export function ProductCard({
                 variant="outline"
                 size="sm"
                 data-testid={`notify-restock-card-${product.id}`}
-                className="order-3 h-8.5 w-full shrink-0 px-2.5 font-sans text-[11.5px] font-semibold sm:h-9 sm:w-auto sm:px-3.5"
+                className="order-3 h-9 w-full shrink-0 px-3 font-sans text-xs font-semibold sm:w-auto sm:px-3.5"
                 onClick={() => setRestockOpen(true)}
                 aria-label={`Notify me when ${product.name} is back in stock`}
               >

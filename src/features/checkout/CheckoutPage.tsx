@@ -1,10 +1,15 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { Link } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
 import { z } from "zod";
-import { CheckCircle2, Gift, Truck } from "lucide-react";
+import { CheckCircle2, Clock, Gift, MapPin, Truck } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import {
+  findActiveHubZone,
+  formatZoneEta,
+  getActiveHubZones,
+} from "@/lib/api/catalogMeta";
 import {
   GIFT_WRAP_OPTIONS,
   submitOrderWithGift,
@@ -13,7 +18,7 @@ import {
   type OrderConfirmationWithGiftDto,
 } from "@/lib/api/giftWrap";
 import { ApiProblemError } from "@/lib/api/problemDetails";
-import { formatMoney } from "@/lib/utils";
+import { cn, formatMoney } from "@/lib/utils";
 import { resolveProductImageUrl } from "@/lib/mediaAssets";
 import { useTenant } from "@/features/tenant/TenantContext";
 import { useAuth } from "@/features/auth/AuthContext";
@@ -21,19 +26,6 @@ import { useOrderTracking } from "@/features/orders/OrderTrackingContext";
 import { useCart } from "./CartContext";
 import { GiftWrapSection } from "./GiftWrapSection";
 import { PromoCodePanel } from "./PromoCodePanel";
-
-const DISTRICTS = [
-  "Dhaka",
-  "Chattogram",
-  "Gazipur",
-  "Narayanganj",
-  "Rajshahi",
-  "Khulna",
-  "Sylhet",
-  "Barishal",
-  "Rangpur",
-  "Other",
-];
 
 const checkoutSchema = z.object({
   customerName: z.string().trim().min(2, "Full name is required.").max(120, "Name is too long."),
@@ -62,6 +54,13 @@ const INITIAL_GIFT_DETAILS: GiftWrapPayload = {
   hidePrices: true,
 };
 
+function generateIdempotencyKey(): string {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return `ord_${crypto.randomUUID()}`;
+  }
+  return `ord_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 12)}`;
+}
+
 export function CheckoutPage() {
   const {
     items,
@@ -72,23 +71,24 @@ export function CheckoutPage() {
     isHydrating,
     appliedCoupon,
     promoCode,
-    setPromoDeliveryZone,
+    setPromoZoneId,
   } = useCart();
   const { tenantId, tenant } = useTenant();
   const { user, getAccessToken } = useAuth();
   const { openTracker, recordRecentOrder } = useOrderTracking();
   const queryClient = useQueryClient();
 
+  const activeZones = useMemo(() => getActiveHubZones(tenant), [tenant]);
+  const primaryCity = tenant.hub?.city || "Dhaka";
+
   const [customerName, setCustomerName] = useState(user?.fullName ?? "");
   const [customerPhone, setCustomerPhone] = useState("");
   const [customerEmail, setCustomerEmail] = useState(user?.email ?? "");
   const [address, setAddress] = useState("");
   const [area, setArea] = useState("");
-  const [district, setDistrict] = useState("");
+  const [district, setDistrict] = useState(primaryCity);
   const [deliveryNote, setDeliveryNote] = useState("");
-  const [deliveryZone, setDeliveryZone] = useState<"inside_metro" | "outside_metro">(
-    "inside_metro"
-  );
+  const [selectedZoneId, setSelectedZoneId] = useState<string>(activeZones[0]?.id ?? "");
   const [paymentMethod] = useState<"cash_on_delivery" | "bkash" | "card">("cash_on_delivery");
   const [giftWrapStyle, setGiftWrapStyle] = useState<GiftWrapStyle>("none");
   const [giftDetails, setGiftDetails] = useState<GiftWrapPayload>(INITIAL_GIFT_DETAILS);
@@ -96,14 +96,32 @@ export function CheckoutPage() {
   const [submitting, setSubmitting] = useState(false);
   const [confirmation, setConfirmation] = useState<OrderConfirmationWithGiftDto | null>(null);
 
-  useEffect(() => {
-    setPromoDeliveryZone(deliveryZone);
-  }, [deliveryZone, setPromoDeliveryZone]);
+  // Keep a stable Idempotency-Key per checkout payload so retries/double-clicks never duplicate orders.
+  const idempotencyKeyRef = useRef<{ signature: string; key: string } | null>(null);
 
-  const deliveryFee =
-    deliveryZone === "outside_metro"
-      ? tenant.deliveryFees.outsideMetro
-      : tenant.deliveryFees.insideMetro;
+  // Sync city and default active zone when tenant config refreshes.
+  useEffect(() => {
+    setDistrict(primaryCity);
+  }, [primaryCity]);
+
+  useEffect(() => {
+    if (activeZones.length === 0) {
+      setSelectedZoneId("");
+      return;
+    }
+    if (!activeZones.some((z) => z.id === selectedZoneId)) {
+      setSelectedZoneId(activeZones[0]!.id);
+    }
+  }, [activeZones, selectedZoneId]);
+
+  const selectedZone =
+    findActiveHubZone(tenant, selectedZoneId) ?? activeZones[0] ?? null;
+
+  useEffect(() => {
+    setPromoZoneId(selectedZone?.id ?? null);
+  }, [selectedZone?.id, setPromoZoneId]);
+
+  const deliveryFee = selectedZone?.deliveryFee ?? tenant.deliveryFees.insideMetro;
   const selectedGiftWrap =
     GIFT_WRAP_OPTIONS.find((opt) => opt.id === giftWrapStyle) ?? GIFT_WRAP_OPTIONS[0]!;
   const giftWrapFee = selectedGiftWrap.fee;
@@ -122,6 +140,17 @@ export function CheckoutPage() {
         <p className="mt-3 text-sm leading-relaxed text-secondary">
           Thank you — our {tenant.name} dispatch team will message you prior to delivery.
         </p>
+
+        {confirmation.deliveryZoneName && (
+          <p
+            data-testid="confirm-zone"
+            className="mt-3 inline-flex items-center gap-1.5 rounded-full border border-line bg-cream px-3.5 py-1 text-xs font-semibold text-navy"
+          >
+            <MapPin className="h-3.5 w-3.5 text-gold-text" strokeWidth={1.8} aria-hidden="true" />
+            {confirmation.deliveryZoneName}
+            {confirmation.estimatedWindow ? ` · ${confirmation.estimatedWindow}` : ""}
+          </p>
+        )}
 
         <dl className="tabular mx-auto mt-8 max-w-sm space-y-2.5 border border-line bg-cream p-6 text-left text-sm">
           <div className="flex justify-between">
@@ -257,6 +286,10 @@ export function CheckoutPage() {
       }
     }
 
+    if (activeZones.length > 0 && !selectedZone) {
+      nextErrors.zoneId = "Select an active Dhaka special delivery zone.";
+    }
+
     if (giftWrapStyle !== "none") {
       if (giftDetails.recipientName.trim().length > 80) {
         nextErrors.giftRecipient = "Recipient name must be 80 characters or fewer.";
@@ -275,32 +308,45 @@ export function CheckoutPage() {
       return;
     }
 
+    const orderPayload = {
+      ...parsed.data,
+      customerEmail: parsed.data.customerEmail || null,
+      deliveryNote: deliveryNote.trim().slice(0, 500) || null,
+      deliveryZone: "inside_metro" as const,
+      zoneId: selectedZone?.id ?? null,
+      paymentMethod,
+      items: items.map((i) => ({ productId: i.productId, quantity: i.quantity })),
+      giftWrapStyle,
+      giftWrap:
+        giftWrapStyle === "none"
+          ? null
+          : {
+              recipientName: giftDetails.recipientName.trim(),
+              senderName: giftDetails.senderName.trim(),
+              message: giftDetails.message.trim(),
+              hidePrices: giftDetails.hidePrices,
+            },
+      promoCode: promoCode ?? null,
+    };
+
+    const signature = JSON.stringify(orderPayload);
+    if (!idempotencyKeyRef.current || idempotencyKeyRef.current.signature !== signature) {
+      idempotencyKeyRef.current = {
+        signature,
+        key: generateIdempotencyKey(),
+      };
+    }
+
     setSubmitting(true);
     try {
       const order = await submitOrderWithGift(
         tenantId,
         cartId,
-        {
-          ...parsed.data,
-          customerEmail: parsed.data.customerEmail || null,
-          deliveryNote: deliveryNote.trim().slice(0, 500) || null,
-          deliveryZone,
-          paymentMethod,
-          items: items.map((i) => ({ productId: i.productId, quantity: i.quantity })),
-          giftWrapStyle,
-          giftWrap:
-            giftWrapStyle === "none"
-              ? null
-              : {
-                  recipientName: giftDetails.recipientName.trim(),
-                  senderName: giftDetails.senderName.trim(),
-                  message: giftDetails.message.trim(),
-                  hidePrices: giftDetails.hidePrices,
-                },
-          promoCode: promoCode ?? null,
-        },
-        getAccessToken()
+        orderPayload,
+        getAccessToken(),
+        idempotencyKeyRef.current.key
       );
+      idempotencyKeyRef.current = null;
       if (user) {
         void queryClient.invalidateQueries({ queryKey: ["loyalty", tenantId, user.userId] });
         void queryClient.invalidateQueries({ queryKey: ["my-orders", tenantId, user.userId] });
@@ -326,7 +372,9 @@ export function CheckoutPage() {
       <h1 className="mt-2 font-sans text-[clamp(2rem,4vw,2.75rem)] font-semibold leading-[1.1] text-navy">
         Delivery, gifting, and payment
       </h1>
-      <p className="mt-1.5 text-sm text-secondary">Dispatching via {tenant.name}.</p>
+      <p className="mt-1.5 text-sm text-secondary">
+        Same-day special-zone dispatch across {tenant.regionLabel}.
+      </p>
 
       {/* Not a <form>: PromoCodePanel renders its own form and HTML forbids nested forms. */}
       <div className="mt-8 grid gap-8 lg:grid-cols-[1.22fr_0.78fr]">
@@ -400,7 +448,66 @@ export function CheckoutPage() {
           </fieldset>
 
           <fieldset className="border border-line bg-surface p-5 sm:p-7">
-            <legend className="font-sans text-2xl font-semibold text-navy">2. Delivery address</legend>
+            <legend className="font-sans text-2xl font-semibold text-navy">
+              2. {tenant.regionLabel} special delivery zone
+            </legend>
+            <p className="mt-2 text-xs leading-relaxed text-secondary">
+              Choose your Dhaka City zone for guaranteed same-day dispatch and accurate zone pricing.
+            </p>
+            <div className="mt-4 grid gap-2.5 sm:grid-cols-2" data-testid="special-zones-list">
+              {activeZones.map((zone) => {
+                const isSelected = selectedZone?.id === zone.id;
+                return (
+                  <label
+                    key={zone.id}
+                    data-testid={`zone-option-${zone.id}`}
+                    className={cn(
+                      "tabular flex cursor-pointer flex-col justify-between gap-2 border p-3.5 text-sm transition-colors",
+                      isSelected
+                        ? "border-navy bg-cream"
+                        : "border-line-strong bg-surface hover:border-navy/50"
+                    )}
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="flex items-start gap-2.5">
+                        <input
+                          type="radio"
+                          name="specialZone"
+                          value={zone.id}
+                          checked={isSelected}
+                          onChange={() => {
+                            setSelectedZoneId(zone.id);
+                            if (!area.trim() && zone.areas[0]) {
+                              setArea(zone.areas[0]);
+                            }
+                          }}
+                          className="mt-0.5 h-4 w-4 shrink-0 accent-[var(--zg-accent)]"
+                        />
+                        <span className="font-semibold leading-snug text-navy">{zone.name}</span>
+                      </div>
+                      <span className="shrink-0 font-semibold text-navy">
+                        {formatMoney(zone.deliveryFee, tenant.currencySymbol)}
+                      </span>
+                    </div>
+                    <p className="pl-6.5 text-xs text-secondary">{zone.areas.join(", ")}</p>
+                    <div className="flex flex-wrap items-center justify-between gap-2 pl-6.5 text-[11px] text-muted">
+                      <span className="inline-flex items-center gap-1">
+                        <Clock className="h-3 w-3 shrink-0" strokeWidth={1.7} aria-hidden="true" />
+                        {formatZoneEta(zone)}
+                      </span>
+                      <span>Same-day cutoff {zone.sameDayCutoff}</span>
+                    </div>
+                  </label>
+                );
+              })}
+            </div>
+            {fieldErrors.zoneId && (
+              <p className="mt-2 text-xs text-danger">{fieldErrors.zoneId}</p>
+            )}
+          </fieldset>
+
+          <fieldset className="border border-line bg-surface p-5 sm:p-7">
+            <legend className="font-sans text-2xl font-semibold text-navy">3. Delivery address</legend>
             <div className="mt-4 space-y-4">
               <div>
                 <label htmlFor="checkout-address" className="mb-1.5 block text-xs font-semibold text-navy">
@@ -428,6 +535,7 @@ export function CheckoutPage() {
                   </label>
                   <Input
                     id="checkout-area"
+                    placeholder={selectedZone?.areas[0] ?? "Gulshan / Dhanmondi / Uttara"}
                     value={area}
                     onChange={(e) => setArea(e.target.value)}
                     autoComplete="address-level3"
@@ -436,13 +544,32 @@ export function CheckoutPage() {
                     aria-describedby="err-area"
                     className="rounded-none border-line-strong bg-surface"
                   />
+                  {selectedZone && selectedZone.areas.length > 0 && (
+                    <div className="mt-1.5 flex flex-wrap gap-1.5">
+                      {selectedZone.areas.map((chip) => (
+                        <button
+                          key={chip}
+                          type="button"
+                          onClick={() => setArea(chip)}
+                          className={cn(
+                            "rounded-full border px-2 py-0.5 text-[11px] font-medium transition-colors",
+                            area.trim().toLowerCase() === chip.toLowerCase()
+                              ? "border-navy bg-navy text-surface"
+                              : "border-line-strong bg-cream/60 text-secondary hover:border-navy hover:text-navy"
+                          )}
+                        >
+                          {chip}
+                        </button>
+                      ))}
+                    </div>
+                  )}
                   <p id="err-area" className="mt-1 min-h-4 text-xs text-danger">
                     {fieldErrors.area ?? ""}
                   </p>
                 </div>
                 <div>
                   <label htmlFor="checkout-district" className="mb-1.5 block text-xs font-semibold text-navy">
-                    District
+                    City / District
                   </label>
                   <select
                     id="checkout-district"
@@ -453,14 +580,12 @@ export function CheckoutPage() {
                     aria-describedby="err-district"
                     className="flex h-11 w-full border border-line-strong bg-surface px-3 text-sm text-ink focus-visible:outline-2 focus-visible:outline-navy sm:h-10"
                   >
-                    <option value="">Select district</option>
-                    {DISTRICTS.map((d) => (
-                      <option key={d} value={d}>
-                        {d}
-                      </option>
-                    ))}
+                    <option value={primaryCity}>{primaryCity} City (Active Special Zones)</option>
                   </select>
-                  <p id="err-district" className="mt-1 min-h-4 text-xs text-danger">
+                  <p className="mt-1 text-[11px] text-muted">
+                    Delivering across active {primaryCity} City zones. Additional cities launching soon.
+                  </p>
+                  <p id="err-district" className="mt-0.5 min-h-4 text-xs text-danger">
                     {fieldErrors.district ?? ""}
                   </p>
                 </div>
@@ -479,38 +604,6 @@ export function CheckoutPage() {
                   className="w-full border border-line-strong bg-surface p-3 text-sm text-ink placeholder:text-muted focus-visible:outline-2 focus-visible:outline-navy"
                 />
               </div>
-            </div>
-          </fieldset>
-
-          <fieldset className="border border-line bg-surface p-5 sm:p-7">
-            <legend className="font-sans text-2xl font-semibold text-navy">3. Delivery speed</legend>
-            <div className="mt-4 space-y-2.5">
-              <label className="tabular flex min-h-11 cursor-pointer items-center gap-3 border border-line-strong p-3.5 text-sm transition-colors has-[:checked]:border-navy has-[:checked]:bg-cream">
-                <input
-                  type="radio"
-                  name="deliveryZone"
-                  checked={deliveryZone === "inside_metro"}
-                  onChange={() => setDeliveryZone("inside_metro")}
-                  className="h-4 w-4 accent-[var(--zg-accent)]"
-                />
-                <span>
-                  Standard — Inside {tenant.regionLabel} (
-                  {formatMoney(tenant.deliveryFees.insideMetro, tenant.currencySymbol)})
-                </span>
-              </label>
-              <label className="tabular flex min-h-11 cursor-pointer items-center gap-3 border border-line-strong p-3.5 text-sm transition-colors has-[:checked]:border-navy has-[:checked]:bg-cream">
-                <input
-                  type="radio"
-                  name="deliveryZone"
-                  checked={deliveryZone === "outside_metro"}
-                  onChange={() => setDeliveryZone("outside_metro")}
-                  className="h-4 w-4 accent-[var(--zg-accent)]"
-                />
-                <span>
-                  Standard — Outside {tenant.regionLabel} (
-                  {formatMoney(tenant.deliveryFees.outsideMetro, tenant.currencySymbol)})
-                </span>
-              </label>
             </div>
           </fieldset>
 
@@ -569,6 +662,14 @@ export function CheckoutPage() {
 
         <aside className="h-max border border-line bg-cream p-5 sm:p-7 lg:sticky lg:top-24">
           <h2 className="font-sans text-2xl font-semibold text-navy">Order summary</h2>
+          {selectedZone && (
+            <div className="mt-3 rounded-lg border border-line bg-surface px-3 py-2 text-xs text-secondary">
+              <p className="font-semibold text-navy">{selectedZone.name}</p>
+              <p className="mt-0.5 tabular text-[11px] text-muted">
+                Estimated arrival: {formatZoneEta(selectedZone)} · Cutoff {selectedZone.sameDayCutoff}
+              </p>
+            </div>
+          )}
           <ul className="mt-4 divide-y divide-line">
             {items.map(({ product, quantity }) => (
               <li key={product.id} className="flex items-center gap-3 py-3 text-xs">
@@ -595,7 +696,7 @@ export function CheckoutPage() {
           </ul>
 
           <PromoCodePanel
-            deliveryZone={deliveryZone}
+            zoneId={selectedZone?.id ?? null}
             className="mt-4 border-t border-line pt-4"
           />
 

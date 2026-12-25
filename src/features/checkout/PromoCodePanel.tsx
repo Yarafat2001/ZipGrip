@@ -10,13 +10,13 @@ import { useCart } from "./CartContext";
 
 interface PromoCodePanelProps {
   compact?: boolean;
-  deliveryZone?: "inside_metro" | "outside_metro";
+  zoneId?: string | null;
   className?: string;
 }
 
 export function PromoCodePanel({
   compact = false,
-  deliveryZone,
+  zoneId,
   className,
 }: PromoCodePanelProps) {
   const { tenantId, tenant } = useTenant();
@@ -40,7 +40,7 @@ export function PromoCodePanel({
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
-    const ok = await applyPromoCode(inputCode, deliveryZone);
+    const ok = await applyPromoCode(inputCode, zoneId);
     if (ok) {
       setInputCode("");
       setOffersOpen(false);
@@ -49,7 +49,7 @@ export function PromoCodePanel({
 
   const handleQuickApply = async (code: string) => {
     setInputCode(code);
-    const ok = await applyPromoCode(code, deliveryZone);
+    const ok = await applyPromoCode(code, zoneId);
     if (ok) {
       setInputCode("");
       setOffersOpen(false);

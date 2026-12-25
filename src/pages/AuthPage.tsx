@@ -9,12 +9,8 @@ import {
   Eye,
   EyeOff,
   Lock,
-  PackageCheck,
+  MapPin,
   Settings2,
-  ShieldCheck,
-  ShoppingBag,
-  Sparkles,
-  Truck,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -28,10 +24,10 @@ import {
   type OAuthProviderInfo,
 } from "@/lib/api/oauth";
 import { ApiProblemError } from "@/lib/api/problemDetails";
-import { EDITORIAL_MEDIA, PRODUCT_SHOWCASE_MEDIA } from "@/lib/mediaAssets";
 import { useTenant } from "@/features/tenant/TenantContext";
 import { useNotifications } from "@/features/notifications/NotificationContext";
 import { useAuth } from "@/features/auth/AuthContext";
+import { AuthAnimatedShowcase } from "@/features/auth/AuthAnimatedShowcase";
 import { useCart } from "@/features/checkout/CartContext";
 import { cn } from "@/lib/utils";
 
@@ -100,43 +96,6 @@ const DEFAULT_PROVIDERS: OAuthProviderInfo[] = [
   { id: "github", name: "GitHub", configured: false, missingEnvKeys: ["GITHUB_CLIENT_ID", "GITHUB_CLIENT_SECRET"] },
 ];
 
-const SHOWCASE_BY_MODE: Record<
-  AuthRouteMode,
-  {
-    imageUrl: string;
-    imageAlt: string;
-    badge: string;
-    headline: string;
-    caption: string;
-    featuredTag: string;
-  }
-> = {
-  login: {
-    imageUrl: PRODUCT_SHOWCASE_MEDIA.luxuryGiftBox,
-    imageAlt: "Curated cream ZipGrip gift parcel tied with a midnight navy satin ribbon",
-    badge: "Same-Day Metro Concierge",
-    headline: "Thoughtful parcels, ready whenever you are.",
-    caption: "Synced bags, live courier milestones, and express checkout tailored to your hub.",
-    featuredTag: "Signature Satin Parcel",
-  },
-  register: {
-    imageUrl: EDITORIAL_MEDIA.storyEditorial,
-    imageAlt: "Artisan wrapped floral bouquet beside morning coffee and handwritten gift note",
-    badge: "ZipGrip Circle Membership",
-    headline: "Curated everyday living, delivered with care.",
-    caption: "Create your account in seconds to unlock saved wishlists, order tracking, and VIP perks.",
-    featuredTag: "Morning Ritual Edit",
-  },
-  "forgot-password": {
-    imageUrl: EDITORIAL_MEDIA.journalGourmet,
-    imageAlt: "Artisanal gourmet cocoa and baked essentials arranged on stone counter",
-    badge: "Account Recovery",
-    headline: "Pick up right where your bag left off.",
-    caption: "Enter your account email and we will send secure recovery instructions straight away.",
-    featuredTag: "Gourmet Kitchen Pantry",
-  },
-};
-
 export function AuthPage({ mode }: { mode: AuthRouteMode }) {
   const navigate = useNavigate();
   const location = useLocation();
@@ -159,7 +118,9 @@ export function AuthPage({ mode }: { mode: AuthRouteMode }) {
   const [fullName, setFullName] = useState("");
   const [email, setEmail] = useState(() => locationState?.email ?? "");
   const [password, setPassword] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
+  const [showConfirmPassword, setShowConfirmPassword] = useState(false);
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const [formError, setFormError] = useState("");
   const [submitting, setSubmitting] = useState(false);
@@ -178,6 +139,7 @@ export function AuthPage({ mode }: { mode: AuthRouteMode }) {
   const nameInputRef = useRef<HTMLInputElement | null>(null);
   const emailInputRef = useRef<HTMLInputElement | null>(null);
   const passwordInputRef = useRef<HTMLInputElement | null>(null);
+  const confirmPasswordInputRef = useRef<HTMLInputElement | null>(null);
   const popupRef = useRef<Window | null>(null);
   const pollTimerRef = useRef<number | null>(null);
   const handledOAuthResultRef = useRef(false);
@@ -187,9 +149,12 @@ export function AuthPage({ mode }: { mode: AuthRouteMode }) {
       minLength: password.length >= 8,
       hasLetter: /[A-Za-z]/.test(password),
       hasNumber: /\d/.test(password),
+      matches: confirmPassword.length > 0 && confirmPassword === password,
     }),
-    [password]
+    [password, confirmPassword]
   );
+
+  const passwordMismatch = confirmPassword.length > 0 && confirmPassword !== password;
 
   const passwordScore =
     (passwordChecks.minLength ? 1 : 0) +
@@ -208,7 +173,9 @@ export function AuthPage({ mode }: { mode: AuthRouteMode }) {
   useEffect(() => {
     setFieldErrors({});
     setFormError("");
+    setConfirmPassword("");
     setShowPassword(false);
+    setShowConfirmPassword(false);
     setResetSuccessMessage(null);
     setSetupGuide(null);
     setCopiedCallback(false);
@@ -397,6 +364,7 @@ export function AuthPage({ mode }: { mode: AuthRouteMode }) {
     if (errs.fullName) nameInputRef.current?.focus();
     else if (errs.email) emailInputRef.current?.focus();
     else if (errs.password) passwordInputRef.current?.focus();
+    else if (errs.confirmPassword) confirmPasswordInputRef.current?.focus();
   };
 
   const handleSubmit = async (e: FormEvent) => {
@@ -444,6 +412,11 @@ export function AuthPage({ mode }: { mode: AuthRouteMode }) {
       if (parsed.success && (!/[A-Za-z]/.test(password) || !/\d/.test(password))) {
         errs.password = "Password must include at least one letter and one number.";
       }
+      if (!confirmPassword) {
+        errs.confirmPassword = "Please confirm your password.";
+      } else if (confirmPassword !== password) {
+        errs.confirmPassword = "Passwords do not match.";
+      }
     }
     if (Object.keys(errs).length > 0 || !parsed.success) {
       setFieldErrors(errs);
@@ -463,6 +436,7 @@ export function AuthPage({ mode }: { mode: AuthRouteMode }) {
           : await loginUser(tenantId, parsed.data);
       setSession(session);
       setPassword("");
+      setConfirmPassword("");
       setFormError("");
       notify({
         title: mode === "register" ? "Welcome to ZipGrip" : "Signed in",
@@ -487,8 +461,6 @@ export function AuthPage({ mode }: { mode: AuthRouteMode }) {
     }
   };
 
-  const showcase = SHOWCASE_BY_MODE[mode];
-
   const title =
     mode === "login"
       ? "Sign in to ZipGrip"
@@ -498,147 +470,48 @@ export function AuthPage({ mode }: { mode: AuthRouteMode }) {
 
   const subtitle =
     mode === "login"
-      ? "Access saved parcels, price-drop alerts, and express metro checkout."
+      ? "Access saved parcels, price-drop alerts, and same-day Dhaka delivery."
       : mode === "register"
-        ? "Join in seconds for coordinated delivery, VIP rewards, and quick reorder."
-        : "Enter the email associated with your ZipGrip account and we will send reset instructions.";
+        ? "Join in seconds for zone-matched checkout, VIP rewards, and quick reorder."
+        : "Enter the email associated with your ZipGrip account for recovery instructions.";
 
   return (
     <div
-      className="relative min-h-[calc(100vh-110px)] overflow-hidden"
+      className="flex min-h-[calc(100dvh-106px)] w-full flex-col justify-center bg-paper py-2.5 sm:py-4 dark:bg-transparent"
       data-testid={`auth-page-${mode}`}
     >
-      {/* Curated E-Commerce Studio Ambient Backdrop */}
-      <div
-        aria-hidden="true"
-        className="pointer-events-none absolute inset-0 bg-[radial-gradient(960px_480px_at_12%_0%,rgba(240,196,0,0.09),transparent_62%),radial-gradient(880px_540px_at_92%_100%,rgba(23,59,130,0.11),transparent_64%)]"
-      />
-      <div
-        aria-hidden="true"
-        className="pointer-events-none absolute -right-24 top-10 hidden h-[420px] w-[420px] rounded-full opacity-[0.06] blur-3xl lg:block"
-        style={{
-          backgroundImage: `url(${showcase.imageUrl})`,
-          backgroundSize: "cover",
-          backgroundPosition: "center",
-        }}
-      />
-
-      <div className="relative mx-auto max-w-[1140px] px-4 py-4 sm:px-6 lg:py-6">
-        <div className="mb-3.5 flex items-center justify-between gap-3">
+      <div className="mx-auto w-full max-w-[1160px] px-4 sm:px-6 lg:px-8">
+        {/* Quiet top utility bar */}
+        <div className="mb-2.5 flex items-center justify-between gap-4">
           <Link
             to="/"
-            className="inline-flex items-center gap-1.5 font-sans text-xs font-medium text-secondary transition-colors hover:text-navy"
+            className="inline-flex items-center gap-1.5 font-sans text-xs font-medium text-secondary transition-colors hover:text-navy focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-navy"
           >
             <ArrowLeft className="h-3.5 w-3.5" strokeWidth={1.7} aria-hidden="true" />
             Continue browsing as guest
           </Link>
-          <span className="hidden items-center gap-1.5 font-sans text-[11px] font-medium text-muted sm:inline-flex">
-            <PackageCheck className="h-3.5 w-3.5 text-navy" strokeWidth={1.75} aria-hidden="true" />
-            {tenant.regionLabel} · Express Metro Concierge
+          <span className="hidden items-center gap-1.5 font-sans text-xs text-muted sm:inline-flex">
+            <MapPin className="h-3.5 w-3.5 text-navy" strokeWidth={1.75} aria-hidden="true" />
+            {tenant.regionLabel} · Same-day zone delivery
           </span>
         </div>
 
-        <div className="grid overflow-hidden rounded-2xl border border-line-strong/80 bg-surface shadow-[0_20px_54px_rgba(14,24,40,0.1)] lg:grid-cols-[1.02fr_1fr]">
-          {/* Mobile Real E-Commerce Parcel Header (< lg) */}
-          <div className="relative h-32 w-full overflow-hidden border-b border-line lg:hidden">
-            <img
-              src={showcase.imageUrl}
-              alt={showcase.imageAlt}
-              className="h-full w-full object-cover"
-            />
-            <div className="absolute inset-0 bg-gradient-to-t from-[#081329]/90 via-[#0d2047]/45 to-[#0a1836]/30" />
-            <div className="absolute inset-x-4 bottom-3 flex items-end justify-between gap-3 text-[#fdfbf7]">
-              <div>
-                <p className="inline-flex items-center gap-1.5 font-sans text-[10px] font-semibold uppercase tracking-[0.14em] text-[#f0c400]">
-                  <span className="h-1.5 w-3 rounded-full bg-[#f0c400]" aria-hidden="true" />
-                  {tenant.name}
-                </p>
-                <p className="mt-0.5 font-serif text-lg font-medium leading-tight">
-                  {showcase.headline}
-                </p>
-              </div>
-            </div>
-          </div>
+        {/* Balanced 50/50 Multi-Screen-Ratio Split Container with Drawer-Style Entrance */}
+        <div className="animate-auth-stage-enter grid w-full overflow-hidden rounded-2xl border border-line-strong/80 bg-surface shadow-[0_24px_64px_rgba(14,24,40,0.09)] dark:border-[#3d342a]/90 dark:shadow-[0_28px_84px_rgba(4,3,2,0.74),inset_0_1px_0_rgba(250,240,218,0.07)] lg:min-h-[490px] lg:grid-cols-12">
+          {/* Core-Concept Animated ZipGrip Dhaka Network Showcase */}
+          <AuthAnimatedShowcase mode={mode} tenant={tenant} />
 
-          {/* Desktop Real E-Commerce Photographic Showcase Column */}
-          <aside className="relative hidden min-h-[510px] flex-col justify-between overflow-hidden bg-[#0e2046] p-7 text-[#fdfbf7] lg:flex lg:p-8">
-            <img
-              src={showcase.imageUrl}
-              alt={showcase.imageAlt}
-              className="absolute inset-0 h-full w-full object-cover transition-transform duration-700 ease-[cubic-bezier(0.22,1,0.36,1)]"
-            />
-            <div
-              aria-hidden="true"
-              className="absolute inset-0 bg-gradient-to-t from-[#081228]/95 via-[#0e224d]/64 to-[#091734]/78"
-            />
-            <div
-              aria-hidden="true"
-              className="absolute inset-0 bg-[radial-gradient(circle_at_20%_20%,rgba(240,196,0,0.12),transparent_48%)]"
-            />
-
-            <div className="relative z-10 flex items-center justify-between gap-3">
-              <div className="inline-flex items-center gap-2 rounded-full border border-white/20 bg-[#08142e]/60 px-3 py-1.5 backdrop-blur-md">
-                <span className="h-2 w-4 rounded-full bg-[#f0c400]" aria-hidden="true" />
-                <span className="font-sans text-[10.5px] font-semibold uppercase tracking-[0.15em] text-[#fdfbf7]">
-                  {tenant.name}
-                </span>
-              </div>
-              <span className="rounded-full border border-[#f0c400]/40 bg-[#08142e]/55 px-2.5 py-1 font-sans text-[10.5px] font-medium text-[#f8de73] backdrop-blur-md">
-                {showcase.featuredTag}
-              </span>
-            </div>
-
-            <div className="relative z-10 mt-auto pt-10">
-              <p className="font-sans text-[11px] font-semibold uppercase tracking-[0.16em] text-[#f0c400]">
-                {showcase.badge}
-              </p>
-              <h2 className="mt-2 font-serif text-[2rem] font-medium leading-[1.12] tracking-[-0.02em] text-[#fdfbf7] drop-shadow-sm">
-                {showcase.headline}
-              </h2>
-              <p className="mt-2.5 max-w-md font-sans text-[13px] leading-relaxed text-[#fdfbf7]/85">
-                {showcase.caption}
-              </p>
-
-              <ul className="mt-5 grid gap-2.5 rounded-xl border border-white/15 bg-[#08142e]/72 p-4 font-sans text-xs text-[#fdfbf7]/92 backdrop-blur-md">
-                <li className="flex items-start gap-2.5">
-                  <ShoppingBag className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#f0c400]" strokeWidth={1.8} aria-hidden="true" />
-                  <span>
-                    <strong className="font-semibold text-white">Automatic bag merge:</strong> Guest
-                    items carry seamlessly into your account.
-                  </span>
-                </li>
-                <li className="flex items-start gap-2.5">
-                  <Truck className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#f0c400]" strokeWidth={1.8} aria-hidden="true" />
-                  <span>
-                    <strong className="font-semibold text-white">Live dispatch updates:</strong> Instant
-                    parcel bell alerts from pack to doorstep.
-                  </span>
-                </li>
-                <li className="flex items-start gap-2.5">
-                  <Sparkles className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#f0c400]" strokeWidth={1.8} aria-hidden="true" />
-                  <span>
-                    <strong className="font-semibold text-white">ZipGrip Circle VIP:</strong> Member-only
-                    restock notices and priority dispatch.
-                  </span>
-                </li>
-              </ul>
-            </div>
-          </aside>
-
-          {/* Form Column — Compact Above-the-Fold Rhythm & Smart Mode Switching */}
-          <section className="flex flex-col justify-center p-5 sm:p-7 lg:px-9 lg:py-7">
+          {/* Form Column — Bag/Wishlist Drawer-Style Directional Slide Motion */}
+          <section className="flex flex-col justify-center overflow-hidden px-5 py-5 sm:px-8 sm:py-6 lg:col-span-6 lg:px-10 xl:px-12 lg:py-6">
             {user && mode !== "forgot-password" ? (
-              <div className="mx-auto max-w-md py-6 text-center">
+              <div className="mx-auto max-w-sm py-6 text-center">
                 <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full border border-line bg-cream text-navy">
-                  <CheckCircle2 className="h-6 w-6" strokeWidth={1.7} aria-hidden="true" />
+                  <CheckCircle2 className="h-6 w-6" strokeWidth={1.6} aria-hidden="true" />
                 </div>
-                <p className="mt-4 font-sans text-[11px] font-semibold uppercase tracking-[0.12em] text-muted">
-                  Active session
-                </p>
-                <h1 className="mt-1 font-serif text-3xl font-medium tracking-[-0.015em] text-navy">
+                <h1 className="mt-4 font-serif text-3xl font-normal tracking-[-0.02em] text-navy-deep">
                   Signed in as {user.fullName}
                 </h1>
-                <p className="mt-2 font-sans text-sm text-secondary">{user.email}</p>
+                <p className="mt-1.5 font-sans text-sm text-secondary">{user.email}</p>
                 <div className="mt-7 flex flex-wrap justify-center gap-3">
                   <Button asChild variant="primary">
                     <Link to="/account">Open dashboard</Link>
@@ -649,154 +522,72 @@ export function AuthPage({ mode }: { mode: AuthRouteMode }) {
                 </div>
               </div>
             ) : (
-              <div className="mx-auto w-full max-w-md">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <p className="inline-flex items-center gap-1.5 font-sans text-[10.5px] font-semibold uppercase tracking-[0.12em] text-muted">
-                    <ShieldCheck className="h-3.5 w-3.5 text-navy" strokeWidth={1.8} aria-hidden="true" />
-                    {tenant.name} Account
-                  </p>
-
-                  {mode !== "forgot-password" && (
-                    <nav
-                      aria-label="Switch authentication mode"
-                      className="inline-flex rounded-full border border-line bg-cream p-0.5"
+              <div className="mx-auto w-full max-w-[420px]">
+                {/* Sliding Drawer-Style Mode Switcher with Smooth Animated Marigold Indicator */}
+                {mode !== "forgot-password" && (
+                  <nav
+                    aria-label="Switch authentication mode"
+                    className="relative mb-4 grid grid-cols-2 rounded-xl border border-line bg-cream/75 p-1 dark:bg-[#110e0b]"
+                  >
+                    <span
+                      aria-hidden="true"
+                      className={cn(
+                        "pointer-events-none absolute inset-y-1 left-1 w-[calc(50%-4px)] rounded-lg bg-[#f0c400] shadow-[0_3px_10px_rgba(212,168,0,0.3)] transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)]",
+                        mode === "register" ? "translate-x-full" : "translate-x-0"
+                      )}
+                    />
+                    <Link
+                      to="/login"
+                      state={{ from: redirectTarget, email }}
+                      className={cn(
+                        "relative z-10 rounded-lg py-1.5 text-center font-sans text-[13.5px] font-semibold transition-colors duration-200 focus-visible:outline-2 focus-visible:outline-navy",
+                        mode === "login"
+                          ? "text-[#0c162b]"
+                          : "text-secondary hover:text-ink"
+                      )}
                     >
-                      <Link
-                        to="/login"
-                        state={{ from: redirectTarget, email }}
-                        className={cn(
-                          "rounded-full px-3 py-1 font-sans text-[11.5px] font-semibold transition-all duration-200",
-                          mode === "login"
-                            ? "btn-gold-luminous text-[#0e172a]"
-                            : "text-secondary hover:text-ink"
-                        )}
-                      >
-                        Sign in
-                      </Link>
-                      <Link
-                        to="/register"
-                        state={{ from: redirectTarget, email }}
-                        className={cn(
-                          "rounded-full px-3 py-1 font-sans text-[11.5px] font-semibold transition-all duration-200",
-                          mode === "register"
-                            ? "btn-gold-luminous text-[#0e172a]"
-                            : "text-secondary hover:text-ink"
-                        )}
-                      >
-                        Create account
-                      </Link>
-                    </nav>
-                  )}
-                </div>
+                      Sign in
+                    </Link>
+                    <Link
+                      to="/register"
+                      state={{ from: redirectTarget, email }}
+                      className={cn(
+                        "relative z-10 rounded-lg py-1.5 text-center font-sans text-[13.5px] font-semibold transition-colors duration-200 focus-visible:outline-2 focus-visible:outline-navy",
+                        mode === "register"
+                          ? "text-[#0c162b]"
+                          : "text-secondary hover:text-ink"
+                      )}
+                    >
+                      Create account
+                    </Link>
+                  </nav>
+                )}
 
-                <h1 className="mt-2.5 font-serif text-[27px] font-medium leading-[1.15] tracking-[-0.018em] text-navy-deep sm:text-[29px]">
+                <div
+                  key={mode}
+                  className={
+                    mode === "register"
+                      ? "animate-auth-slide-right"
+                      : "animate-auth-slide-left"
+                  }
+                >
+                <h1 className="font-serif text-[1.78rem] font-normal leading-[1.14] tracking-[-0.02em] text-navy-deep sm:text-[1.95rem]">
                   {title}
                 </h1>
-                <p className="mt-1 font-sans text-[13px] leading-relaxed text-secondary">
+                <p className="mt-1 font-sans text-sm leading-relaxed text-secondary">
                   {subtitle}
                 </p>
 
                 {totalCount > 0 && mode !== "forgot-password" && (
-                  <p className="mt-2.5 rounded-lg border border-line bg-cream/75 px-3 py-1.5 font-sans text-xs text-ink">
+                  <p className="mt-2.5 rounded-lg border border-line bg-cream/70 px-3 py-1.5 font-sans text-xs text-ink">
                     Your <strong>{totalCount}</strong> guest bag item{totalCount === 1 ? "" : "s"} will
                     merge automatically once you {mode === "register" ? "register" : "sign in"}.
                   </p>
                 )}
 
-                {mode !== "forgot-password" && (
-                  <div className="mt-4">
-                    <div
-                      className="grid grid-cols-3 gap-2"
-                      role="group"
-                      aria-label="OAuth 2.0 sign-in options"
-                    >
-                      {providers.map((provider) => {
-                        const meta = PROVIDER_META[provider.id];
-                        const Icon = meta.icon;
-                        const isBusy = oauthPendingProvider === provider.id;
-                        return (
-                          <button
-                            key={provider.id}
-                            type="button"
-                            data-testid={`oauth-btn-${provider.id}`}
-                            disabled={submitting || (oauthPendingProvider !== null && !isBusy)}
-                            onClick={() => void handleOAuthClick(provider)}
-                            className={cn(
-                              "btn-ivory-luminous inline-flex h-10 items-center justify-center gap-1.5 rounded-xl px-2 font-sans text-xs font-semibold text-ink transition-all duration-200 hover:-translate-y-[0.5px] active:translate-y-0 focus-visible:outline-2 focus-visible:outline-navy disabled:opacity-60",
-                              isBusy && "ring-2 ring-[#f0c400]"
-                            )}
-                          >
-                            <Icon />
-                            <span className="truncate">{isBusy ? "Opening…" : meta.label}</span>
-                          </button>
-                        );
-                      })}
-                    </div>
-
-                    {setupGuide && (
-                      <div
-                        role="region"
-                        aria-label={`${setupGuide.providerName} OAuth setup instructions`}
-                        className="mt-2.5 rounded-xl border border-line-strong bg-cream-gold/85 p-3 text-xs text-ink"
-                      >
-                        <div className="flex items-start justify-between gap-2">
-                          <p className="inline-flex items-center gap-1.5 font-sans font-semibold text-navy-deep">
-                            <Settings2 className="h-3.5 w-3.5 shrink-0 text-gold-text" aria-hidden="true" />
-                            {setupGuide.providerName} OAuth 2.0 setup required
-                          </p>
-                          <button
-                            type="button"
-                            onClick={() => setSetupGuide(null)}
-                            className="text-[11px] font-medium text-secondary hover:text-ink"
-                          >
-                            Dismiss
-                          </button>
-                        </div>
-                        <p className="mt-1 leading-relaxed text-secondary">
-                          Configure{" "}
-                          <code className="rounded bg-surface px-1 py-0.5 font-mono text-[10.5px] text-ink">
-                            {setupGuide.missingEnvKeys.join(" & ")}
-                          </code>{" "}
-                          in environment secrets, or continue instantly with email below.
-                        </p>
-                        <div className="mt-2 flex items-center gap-1.5 rounded-lg border border-line bg-surface px-2.5 py-1">
-                          <code className="min-w-0 flex-1 truncate font-mono text-[10.5px] text-ink">
-                            {setupGuide.callbackUrl}
-                          </code>
-                          <button
-                            type="button"
-                            onClick={() => void handleCopyCallback()}
-                            className="inline-flex shrink-0 items-center gap-1 rounded-md bg-cream px-2 py-0.5 text-[11px] font-semibold text-navy-deep transition-colors hover:bg-[#f0c400] hover:text-[#0e172a]"
-                          >
-                            {copiedCallback ? (
-                              <>
-                                <Check className="h-3 w-3" aria-hidden="true" />
-                                Copied
-                              </>
-                            ) : (
-                              <>
-                                <Copy className="h-3 w-3" aria-hidden="true" />
-                                Copy
-                              </>
-                            )}
-                          </button>
-                        </div>
-                      </div>
-                    )}
-
-                    <div className="relative my-4 flex items-center">
-                      <div className="h-px flex-1 bg-line" />
-                      <span className="px-3 font-sans text-[10.5px] font-medium uppercase tracking-[0.09em] text-muted">
-                        or with email
-                      </span>
-                      <div className="h-px flex-1 bg-line" />
-                    </div>
-                  </div>
-                )}
-
                 {mode === "forgot-password" && resetSuccessMessage ? (
                   <div
-                    className="mt-5 rounded-xl border border-line bg-cream p-5"
+                    className="mt-6 rounded-xl border border-line bg-cream p-5"
                     data-testid="forgot-password-success"
                   >
                     <div className="flex items-start gap-3">
@@ -820,11 +611,14 @@ export function AuthPage({ mode }: { mode: AuthRouteMode }) {
                     </Button>
                   </div>
                 ) : (
-                  <form onSubmit={handleSubmit} className="mt-3 space-y-3" noValidate>
+                  <form onSubmit={handleSubmit} className="mt-4 space-y-3" noValidate>
                     <div className={cn("grid gap-3", mode === "register" && "sm:grid-cols-2")}>
                       {mode === "register" && (
                         <div>
-                          <label htmlFor="auth-name" className="mb-1 block text-xs font-semibold text-ink">
+                          <label
+                            htmlFor="auth-name"
+                            className="mb-1 block font-sans text-[13.5px] font-medium text-ink"
+                          >
                             Full name
                           </label>
                           <Input
@@ -839,10 +633,10 @@ export function AuthPage({ mode }: { mode: AuthRouteMode }) {
                             }}
                             autoComplete="name"
                             maxLength={120}
-                            placeholder="Your full name"
+                            placeholder="Amina Rahman"
                             aria-invalid={Boolean(fieldErrors.fullName)}
                             aria-describedby="auth-name-error"
-                            className="h-10"
+                            className="h-10.5 rounded-lg border-line-strong/90 bg-paper/50 px-3.5 text-sm transition-colors hover:border-navy/45 focus-visible:bg-surface"
                           />
                           {fieldErrors.fullName && (
                             <p id="auth-name-error" className="mt-1 text-xs text-danger">
@@ -853,7 +647,10 @@ export function AuthPage({ mode }: { mode: AuthRouteMode }) {
                       )}
 
                       <div>
-                        <label htmlFor="auth-email" className="mb-1 block text-xs font-semibold text-ink">
+                        <label
+                          htmlFor="auth-email"
+                          className="mb-1 block font-sans text-[13.5px] font-medium text-ink"
+                        >
                           Email address
                         </label>
                         <Input
@@ -872,7 +669,7 @@ export function AuthPage({ mode }: { mode: AuthRouteMode }) {
                           placeholder="you@example.com"
                           aria-invalid={Boolean(fieldErrors.email)}
                           aria-describedby="auth-email-error"
-                          className="h-10"
+                          className="h-10.5 rounded-lg border-line-strong/90 bg-paper/50 px-3.5 text-sm transition-colors hover:border-navy/45 focus-visible:bg-surface"
                         />
                         {fieldErrors.email && (
                           <p id="auth-email-error" className="mt-1 text-xs text-danger">
@@ -884,56 +681,133 @@ export function AuthPage({ mode }: { mode: AuthRouteMode }) {
 
                     {mode !== "forgot-password" && (
                       <div>
-                        <div className="mb-1 flex items-center justify-between gap-2">
-                          <label htmlFor="auth-password" className="text-xs font-semibold text-ink">
-                            Password
-                          </label>
-                          {mode === "login" && (
-                            <Link
-                              to="/forgot-password"
-                              state={{ from: redirectTarget, email }}
-                              className="font-sans text-xs font-medium text-navy underline-offset-4 hover:underline"
-                            >
-                              Forgot password?
-                            </Link>
-                          )}
-                        </div>
-                        <div className="relative">
-                          <Input
-                            ref={passwordInputRef}
-                            id="auth-password"
-                            type={showPassword ? "text" : "password"}
-                            value={password}
-                            onChange={(e) => {
-                              setPassword(e.target.value);
-                              if (fieldErrors.password) {
-                                setFieldErrors((prev) => ({ ...prev, password: "" }));
-                              }
-                            }}
-                            autoComplete={mode === "login" ? "current-password" : "new-password"}
-                            maxLength={128}
-                            placeholder="At least 8 characters"
-                            aria-invalid={Boolean(fieldErrors.password)}
-                            aria-describedby="auth-password-error"
-                            className="h-10 pr-11"
-                          />
-                          <button
-                            type="button"
-                            onClick={() => setShowPassword((prev) => !prev)}
-                            aria-label={showPassword ? "Hide password" : "Show password"}
-                            className="absolute right-1.5 top-1/2 inline-flex h-8 w-8 -translate-y-1/2 items-center justify-center rounded-full text-muted transition-colors hover:bg-cream hover:text-navy focus-visible:outline-2 focus-visible:outline-navy"
-                          >
-                            {showPassword ? (
-                              <EyeOff className="h-4 w-4" strokeWidth={1.7} aria-hidden="true" />
-                            ) : (
-                              <Eye className="h-4 w-4" strokeWidth={1.7} aria-hidden="true" />
+                        <div className={cn("grid gap-3", mode === "register" && "sm:grid-cols-2")}>
+                          <div>
+                            <div className="mb-1 flex items-center justify-between gap-2">
+                              <label
+                                htmlFor="auth-password"
+                                className="font-sans text-[13.5px] font-medium text-ink"
+                              >
+                                Password
+                              </label>
+                              {mode === "login" && (
+                                <Link
+                                  to="/forgot-password"
+                                  state={{ from: redirectTarget, email }}
+                                  className="font-sans text-xs font-medium text-navy underline-offset-4 hover:underline"
+                                >
+                                  Forgot password?
+                                </Link>
+                              )}
+                            </div>
+                            <div className="relative">
+                              <Input
+                                ref={passwordInputRef}
+                                id="auth-password"
+                                type={showPassword ? "text" : "password"}
+                                value={password}
+                                onChange={(e) => {
+                                  setPassword(e.target.value);
+                                  if (fieldErrors.password) {
+                                    setFieldErrors((prev) => ({ ...prev, password: "" }));
+                                  }
+                                  if (fieldErrors.confirmPassword) {
+                                    setFieldErrors((prev) => ({ ...prev, confirmPassword: "" }));
+                                  }
+                                }}
+                                autoComplete={mode === "login" ? "current-password" : "new-password"}
+                                maxLength={128}
+                                placeholder="At least 8 characters"
+                                aria-invalid={Boolean(fieldErrors.password)}
+                                aria-describedby="auth-password-error"
+                                className="h-10.5 rounded-lg border-line-strong/90 bg-paper/50 px-3.5 pr-10 text-sm transition-colors hover:border-navy/45 focus-visible:bg-surface"
+                              />
+                              <button
+                                type="button"
+                                onClick={() => setShowPassword((prev) => !prev)}
+                                aria-label={showPassword ? "Hide password" : "Show password"}
+                                className="absolute right-1.5 top-1/2 inline-flex h-8 w-8 -translate-y-1/2 items-center justify-center rounded-md text-muted transition-colors hover:bg-cream hover:text-navy focus-visible:outline-2 focus-visible:outline-navy"
+                              >
+                                {showPassword ? (
+                                  <EyeOff className="h-4 w-4" strokeWidth={1.7} aria-hidden="true" />
+                                ) : (
+                                  <Eye className="h-4 w-4" strokeWidth={1.7} aria-hidden="true" />
+                                )}
+                              </button>
+                            </div>
+                            {fieldErrors.password && (
+                              <p id="auth-password-error" className="mt-1 text-xs text-danger">
+                                {fieldErrors.password}
+                              </p>
                             )}
-                          </button>
+                          </div>
+
+                          {mode === "register" && (
+                            <div>
+                              <div className="mb-1 flex items-center justify-between gap-2">
+                                <label
+                                  htmlFor="auth-confirm-password"
+                                  className="font-sans text-[13.5px] font-medium text-ink"
+                                >
+                                  Confirm password
+                                </label>
+                              </div>
+                              <div className="relative">
+                                <Input
+                                  ref={confirmPasswordInputRef}
+                                  id="auth-confirm-password"
+                                  type={showConfirmPassword ? "text" : "password"}
+                                  value={confirmPassword}
+                                  onChange={(e) => {
+                                    setConfirmPassword(e.target.value);
+                                    if (fieldErrors.confirmPassword) {
+                                      setFieldErrors((prev) => ({ ...prev, confirmPassword: "" }));
+                                    }
+                                  }}
+                                  autoComplete="new-password"
+                                  maxLength={128}
+                                  placeholder="Re-enter password"
+                                  aria-invalid={Boolean(fieldErrors.confirmPassword || passwordMismatch)}
+                                  aria-describedby="auth-confirm-password-error"
+                                  className={cn(
+                                    "h-10.5 rounded-lg border-line-strong/90 bg-paper/50 px-3.5 pr-10 text-sm transition-colors hover:border-navy/45 focus-visible:bg-surface",
+                                    passwordChecks.matches &&
+                                      !fieldErrors.confirmPassword &&
+                                      "border-emerald-600/65 dark:border-emerald-400/50"
+                                  )}
+                                />
+                                <button
+                                  type="button"
+                                  onClick={() => setShowConfirmPassword((prev) => !prev)}
+                                  aria-label={
+                                    showConfirmPassword
+                                      ? "Hide confirm password"
+                                      : "Show confirm password"
+                                  }
+                                  className="absolute right-1.5 top-1/2 inline-flex h-8 w-8 -translate-y-1/2 items-center justify-center rounded-md text-muted transition-colors hover:bg-cream hover:text-navy focus-visible:outline-2 focus-visible:outline-navy"
+                                >
+                                  {showConfirmPassword ? (
+                                    <EyeOff className="h-4 w-4" strokeWidth={1.7} aria-hidden="true" />
+                                  ) : (
+                                    <Eye className="h-4 w-4" strokeWidth={1.7} aria-hidden="true" />
+                                  )}
+                                </button>
+                              </div>
+                              {fieldErrors.confirmPassword && (
+                                <p
+                                  id="auth-confirm-password-error"
+                                  className="mt-1 text-xs text-danger"
+                                >
+                                  {fieldErrors.confirmPassword}
+                                </p>
+                              )}
+                            </div>
+                          )}
                         </div>
 
                         {mode === "register" && (
                           <div className="mt-2 space-y-1.5">
-                            <div className="grid grid-cols-3 gap-1.5" aria-hidden="true">
+                            <div className="grid grid-cols-4 gap-1.5" aria-hidden="true">
                               {[1, 2, 3].map((step) => (
                                 <span
                                   key={step}
@@ -944,13 +818,23 @@ export function AuthPage({ mode }: { mode: AuthRouteMode }) {
                                       : passwordScore >= step
                                         ? passwordScore === 3
                                           ? "bg-emerald-600"
-                                          : "bg-[#f0c400]"
+                                          : "bg-[#d9a900]"
                                         : "bg-line"
                                   )}
                                 />
                               ))}
+                              <span
+                                className={cn(
+                                  "h-1 rounded-full transition-colors duration-200",
+                                  passwordChecks.matches
+                                    ? "bg-emerald-600"
+                                    : passwordMismatch
+                                      ? "bg-danger"
+                                      : "bg-line"
+                                )}
+                              />
                             </div>
-                            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-muted">
+                            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-secondary">
                               <span
                                 className={cn(
                                   "inline-flex items-center gap-1 transition-colors",
@@ -978,14 +862,21 @@ export function AuthPage({ mode }: { mode: AuthRouteMode }) {
                                 <Check className="h-3 w-3" strokeWidth={2.2} aria-hidden="true" />
                                 1 number
                               </span>
+                              <span
+                                className={cn(
+                                  "inline-flex items-center gap-1 transition-colors",
+                                  passwordChecks.matches
+                                    ? "font-medium text-emerald-700"
+                                    : passwordMismatch
+                                      ? "font-medium text-danger"
+                                      : ""
+                                )}
+                              >
+                                <Check className="h-3 w-3" strokeWidth={2.2} aria-hidden="true" />
+                                {passwordMismatch ? "Mismatch" : "Match"}
+                              </span>
                             </div>
                           </div>
-                        )}
-
-                        {fieldErrors.password && (
-                          <p id="auth-password-error" className="mt-1 text-xs text-danger">
-                            {fieldErrors.password}
-                          </p>
                         )}
                       </div>
                     )}
@@ -993,19 +884,17 @@ export function AuthPage({ mode }: { mode: AuthRouteMode }) {
                     {formError && (
                       <div
                         role="alert"
-                        className="rounded-lg border border-danger/30 bg-danger-bg px-3 py-2 text-xs text-danger"
+                        className="rounded-lg border border-danger/30 bg-danger-bg px-3.5 py-2 text-xs text-danger"
                       >
                         {formError}
                       </div>
                     )}
 
-                    <Button
+                    <button
                       type="submit"
-                      variant="primary"
-                      size="lg"
                       data-testid="auth-submit-btn"
-                      className="mt-1 h-11 w-full"
                       disabled={submitting || oauthPendingProvider !== null}
+                      className="btn-auth-gold mt-0.5 inline-flex h-10.5 w-full cursor-pointer items-center justify-center rounded-lg px-5 font-sans text-sm font-semibold tracking-[0.01em] transition-all duration-200 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-navy disabled:cursor-not-allowed disabled:opacity-60"
                     >
                       {submitting
                         ? "Please wait…"
@@ -1014,11 +903,102 @@ export function AuthPage({ mode }: { mode: AuthRouteMode }) {
                           : mode === "register"
                             ? "Create account"
                             : "Send reset instructions"}
-                    </Button>
+                    </button>
                   </form>
                 )}
 
-                <div className="mt-4 border-t border-line pt-3.5 text-center font-sans text-xs text-secondary">
+                {mode !== "forgot-password" && (
+                  <div className="mt-3.5">
+                    <div className="relative flex items-center">
+                      <div className="h-px flex-1 bg-line" />
+                      <span className="px-3 font-sans text-xs text-secondary">
+                        or continue with
+                      </span>
+                      <div className="h-px flex-1 bg-line" />
+                    </div>
+
+                    <div
+                      className="mt-2.5 grid grid-cols-3 gap-2.5"
+                      role="group"
+                      aria-label="OAuth 2.0 sign-in options"
+                    >
+                      {providers.map((provider) => {
+                        const meta = PROVIDER_META[provider.id];
+                        const Icon = meta.icon;
+                        const isBusy = oauthPendingProvider === provider.id;
+                        return (
+                          <button
+                            key={provider.id}
+                            type="button"
+                            data-testid={`oauth-btn-${provider.id}`}
+                            disabled={submitting || (oauthPendingProvider !== null && !isBusy)}
+                            onClick={() => void handleOAuthClick(provider)}
+                            className={cn(
+                              "inline-flex h-9.5 cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-line-strong/90 bg-paper/45 px-2.5 font-sans text-[13px] font-medium text-ink transition-colors hover:border-[#d4ab00] hover:bg-cream focus-visible:outline-2 focus-visible:outline-navy disabled:opacity-60",
+                              isBusy && "ring-2 ring-[#f0c400]"
+                            )}
+                          >
+                            <Icon />
+                            <span className="truncate">{isBusy ? "Opening…" : meta.label}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    {setupGuide && (
+                      <div
+                        role="region"
+                        aria-label={`${setupGuide.providerName} OAuth setup instructions`}
+                        className="mt-2.5 rounded-lg border border-line-strong bg-cream-gold/75 p-3 text-xs text-ink"
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <p className="inline-flex items-center gap-1.5 font-sans font-semibold text-navy-deep">
+                            <Settings2 className="h-3.5 w-3.5 shrink-0 text-gold-text" aria-hidden="true" />
+                            {setupGuide.providerName} OAuth 2.0 setup required
+                          </p>
+                          <button
+                            type="button"
+                            onClick={() => setSetupGuide(null)}
+                            className="text-[11px] font-medium text-secondary hover:text-ink"
+                          >
+                            Dismiss
+                          </button>
+                        </div>
+                        <p className="mt-1 leading-relaxed text-secondary">
+                          Configure{" "}
+                          <code className="rounded bg-surface px-1 py-0.5 font-mono text-[10.5px] text-ink">
+                            {setupGuide.missingEnvKeys.join(" & ")}
+                          </code>{" "}
+                          in environment secrets, or continue with email above.
+                        </p>
+                        <div className="mt-2 flex items-center gap-1.5 rounded-md border border-line bg-surface px-2.5 py-1">
+                          <code className="min-w-0 flex-1 truncate font-mono text-[10.5px] text-ink">
+                            {setupGuide.callbackUrl}
+                          </code>
+                          <button
+                            type="button"
+                            onClick={() => void handleCopyCallback()}
+                            className="inline-flex shrink-0 items-center gap-1 rounded bg-cream px-2 py-0.5 text-[11px] font-semibold text-navy-deep transition-colors hover:bg-[#f0c400] hover:text-[#0e172a]"
+                          >
+                            {copiedCallback ? (
+                              <>
+                                <Check className="h-3 w-3" aria-hidden="true" />
+                                Copied
+                              </>
+                            ) : (
+                              <>
+                                <Copy className="h-3 w-3" aria-hidden="true" />
+                                Copy
+                              </>
+                            )}
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                <div className="mt-3.5 flex flex-wrap items-center justify-between gap-2 border-t border-line pt-3 font-sans text-[13px] text-secondary">
                   {mode === "login" && (
                     <p>
                       New to ZipGrip?{" "}
@@ -1056,10 +1036,11 @@ export function AuthPage({ mode }: { mode: AuthRouteMode }) {
                     </p>
                   )}
 
-                  <div className="mt-2 inline-flex items-center gap-1.5 text-[11px] text-muted">
-                    <Lock className="h-3 w-3 shrink-0" strokeWidth={1.8} aria-hidden="true" />
-                    <span>OAuth 2.0 + HttpOnly refresh security</span>
-                  </div>
+                  <span className="inline-flex items-center gap-1 text-[11px] text-secondary">
+                    <Lock className="h-3 w-3 shrink-0" strokeWidth={1.75} aria-hidden="true" />
+                    HttpOnly sessions
+                  </span>
+                </div>
                 </div>
               </div>
             )}

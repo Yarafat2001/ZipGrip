@@ -12,7 +12,7 @@ export function HeroSection() {
       className="mx-auto max-w-[1340px] px-3 pt-4 pb-2 sm:px-6 sm:pt-5"
       aria-labelledby="hero-heading"
     >
-      <div className="relative flex min-h-[450px] items-end overflow-hidden rounded-2xl bg-overlay text-[#fdfbf7] sm:min-h-[520px] md:min-h-[550px] md:items-center lg:h-[min(620px,50vw)]">
+      <div className="relative flex min-h-[450px] items-end overflow-hidden rounded-2xl bg-overlay text-[#fdfbf7] dark:ring-1 dark:ring-white/10 dark:shadow-[0_24px_64px_rgba(2,5,16,0.65)] sm:min-h-[520px] md:min-h-[550px] md:items-center lg:h-[min(620px,50vw)]">
         <img
           src={HERO_MEDIA.mainHero}
           alt="Sunlit living room table set with ceramics, textiles, and everyday home essentials"

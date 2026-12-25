@@ -10,7 +10,7 @@ import {
 } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { fetchProducts } from "@/lib/api/client";
-import type { Product } from "@/lib/api/catalogMeta";
+import { productQueryKey, type Product } from "@/lib/api/catalogMeta";
 import { useTenant } from "@/features/tenant/TenantContext";
 import { useCart } from "@/features/checkout/CartContext";
 
@@ -81,7 +81,7 @@ export function CompareProvider({ children }: { children: ReactNode }) {
   const [modalOpen, setModalOpen] = useState(false);
 
   const productsQuery = useQuery({
-    queryKey: ["products", tenantId, "all"],
+    queryKey: productQueryKey(tenantId),
     queryFn: () => fetchProducts(tenantId),
     staleTime: 60_000,
   });

@@ -12,7 +12,7 @@ import {
 } from "lucide-react";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
-import { CATEGORIES } from "@/lib/api/catalogMeta";
+import { CATEGORIES, getMinActiveZoneFee } from "@/lib/api/catalogMeta";
 import { formatMoney } from "@/lib/utils";
 import { resolveProductImageUrl } from "@/lib/mediaAssets";
 import { useTenant } from "@/features/tenant/TenantContext";
@@ -61,7 +61,7 @@ export function CartDrawer() {
   };
 
   const discountAmount = appliedCoupon?.discountAmount ?? 0;
-  const deliveryFee = tenant.deliveryFees.insideMetro;
+  const deliveryFee = getMinActiveZoneFee(tenant);
   const estimatedTotal = Math.max(0, subtotal + deliveryFee - discountAmount);
   const itemLabel = totalCount === 1 ? "item" : "items";
 
@@ -99,9 +99,9 @@ export function CartDrawer() {
               <div className="flex min-w-0 items-center gap-1.5 font-sans text-[12px] text-secondary">
                 <Truck className="h-3.5 w-3.5 shrink-0 text-gold-text" strokeWidth={1.8} aria-hidden="true" />
                 <span className="truncate">
-                  Standard delivery from{" "}
+                  {tenant.regionLabel} zones from{" "}
                   <span className="tabular font-semibold text-navy-deep">
-                    {formatMoney(tenant.deliveryFees.insideMetro, tenant.currencySymbol)}
+                    {formatMoney(deliveryFee, tenant.currencySymbol)}
                   </span>
                 </span>
               </div>

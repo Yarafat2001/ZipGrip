@@ -5,6 +5,8 @@ export type FeatureFlags = components["schemas"]["FeatureFlagsDto"];
 export type Product = components["schemas"]["ProductDto"];
 export type Bundle = components["schemas"]["BundleDto"];
 export type CartLineDto = components["schemas"]["CartLineDto"];
+export type Hub = components["schemas"]["HubDto"];
+export type DeliveryZone = components["schemas"]["DeliveryZoneDto"];
 
 export interface CategoryMeta {
   id: string;
@@ -20,6 +22,149 @@ export interface CategoryMeta {
 export const DEFAULT_TENANT_ID = "zipgrip-dhaka";
 
 /**
+ * Shared TanStack Query key for the tenant's full catalog. Every surface (catalog,
+ * product detail, cart, wishlist, compare, search, admin) reads this one cache entry
+ * so category/search changes filter client-side without refetching.
+ */
+export function productQueryKey(tenantId: string) {
+  return ["products", tenantId] as const;
+}
+
+/**
+ * Bootstrap copy of each tenant's city hub and special delivery zones. Live values are
+ * always refreshed from GET /api/v1/tenants/{id}/config and GET /api/v1/hub.
+ */
+export const HUB_BOOTSTRAP: Record<string, Hub> = {
+  "zipgrip-dhaka": {
+    id: "hub_dhaka_central",
+    name: "Dhaka Central Hub",
+    city: "Dhaka",
+    regionLabel: "Dhaka City",
+    address: "House 12, Road 5, Gulshan 1, Dhaka 1212",
+    timezone: "Asia/Dhaka",
+    operatingHours: "8:00 AM – 10:00 PM",
+    sameDayCutoff: "18:00",
+    active: true,
+    revision: 1,
+    zones: [
+      {
+        id: "dhaka-gulshan-banani",
+        name: "Gulshan · Banani · Baridhara",
+        areas: ["Gulshan", "Banani", "Baridhara", "Niketan"],
+        deliveryFee: 80,
+        etaMinMinutes: 45,
+        etaMaxMinutes: 90,
+        sameDayCutoff: "18:00",
+        active: true,
+        special: true,
+      },
+      {
+        id: "dhaka-dhanmondi",
+        name: "Dhanmondi · Mohammadpur",
+        areas: ["Dhanmondi", "Lalmatia", "Mohammadpur", "Jigatola"],
+        deliveryFee: 80,
+        etaMinMinutes: 60,
+        etaMaxMinutes: 120,
+        sameDayCutoff: "18:00",
+        active: true,
+        special: true,
+      },
+      {
+        id: "dhaka-mirpur",
+        name: "Mirpur · Kafrul",
+        areas: ["Mirpur", "Pallabi", "Kafrul", "Shewrapara"],
+        deliveryFee: 90,
+        etaMinMinutes: 90,
+        etaMaxMinutes: 150,
+        sameDayCutoff: "17:00",
+        active: true,
+        special: true,
+      },
+      {
+        id: "dhaka-uttara",
+        name: "Uttara · Airport",
+        areas: ["Uttara", "Airport", "Khilkhet", "Nikunja"],
+        deliveryFee: 100,
+        etaMinMinutes: 90,
+        etaMaxMinutes: 150,
+        sameDayCutoff: "17:00",
+        active: true,
+        special: true,
+      },
+      {
+        id: "dhaka-motijheel",
+        name: "Motijheel · Old Dhaka",
+        areas: ["Motijheel", "Dilkusha", "Wari", "Old Dhaka"],
+        deliveryFee: 90,
+        etaMinMinutes: 90,
+        etaMaxMinutes: 150,
+        sameDayCutoff: "16:30",
+        active: true,
+        special: true,
+      },
+      {
+        id: "dhaka-badda",
+        name: "Badda · Rampura",
+        areas: ["Badda", "Rampura", "Khilgaon", "Hatirjheel"],
+        deliveryFee: 90,
+        etaMinMinutes: 60,
+        etaMaxMinutes: 120,
+        sameDayCutoff: "18:00",
+        active: true,
+        special: true,
+      },
+    ],
+  },
+  "zipgrip-chattogram": {
+    id: "hub_chattogram_central",
+    name: "Chattogram Central Hub",
+    city: "Chattogram",
+    regionLabel: "Chattogram City",
+    address: "Plot 7, CDA Avenue, Nasirabad, Chattogram 4000",
+    timezone: "Asia/Dhaka",
+    operatingHours: "9:00 AM – 9:00 PM",
+    sameDayCutoff: "17:00",
+    active: true,
+    revision: 1,
+    zones: [
+      {
+        id: "ctg-khulshi",
+        name: "Khulshi · Nasirabad",
+        areas: ["Khulshi", "Nasirabad", "Panchlaish"],
+        deliveryFee: 90,
+        etaMinMinutes: 60,
+        etaMaxMinutes: 120,
+        sameDayCutoff: "17:00",
+        active: true,
+        special: true,
+      },
+      {
+        id: "ctg-agrabad",
+        name: "Agrabad · Halishahar",
+        areas: ["Agrabad", "GEC", "Halishahar"],
+        deliveryFee: 90,
+        etaMinMinutes: 90,
+        etaMaxMinutes: 150,
+        sameDayCutoff: "16:30",
+        active: true,
+        special: true,
+      },
+      {
+        id: "ctg-akbarshah",
+        name: "Akbarshah · Chandgaon",
+        areas: ["Akbarshah", "Chandgaon", "Bahaddarhat"],
+        deliveryFee: 100,
+        etaMinMinutes: 90,
+        etaMaxMinutes: 150,
+        sameDayCutoff: "16:30",
+        active: true,
+        special: true,
+      },
+    ],
+  },
+};
+
+/**
  * Bootstrap copy of tenant metadata so the shell can render before the API responds.
  * Live values are always fetched from GET /api/v1/tenants and /tenants/{id}/config.
  */
@@ -27,7 +172,7 @@ export const TENANT_BOOTSTRAP: Record<string, TenantConfig> = {
   "zipgrip-dhaka": {
     id: "zipgrip-dhaka",
     name: "ZipGrip Dhaka",
-    regionLabel: "Dhaka Metro",
+    regionLabel: "Dhaka City",
     currencyCode: "BDT",
     currencySymbol: "৳",
     announcement: "A LITTLE MORE LIFE, IN EVERY LITTLE THING.",
@@ -36,12 +181,14 @@ export const TENANT_BOOTSTRAP: Record<string, TenantConfig> = {
       bundles_enabled: true,
       express_delivery_enabled: true,
       companion_chat_enabled: true,
+      multi_hub_enabled: false,
     },
+    hub: HUB_BOOTSTRAP["zipgrip-dhaka"]!,
   },
   "zipgrip-chattogram": {
     id: "zipgrip-chattogram",
     name: "ZipGrip Chattogram",
-    regionLabel: "Chattogram Hub",
+    regionLabel: "Chattogram City",
     currencyCode: "BDT",
     currencySymbol: "৳",
     announcement: "A LITTLE MORE LIFE, IN EVERY LITTLE THING — CHATTOGRAM & NATIONWIDE.",
@@ -50,9 +197,32 @@ export const TENANT_BOOTSTRAP: Record<string, TenantConfig> = {
       bundles_enabled: false,
       express_delivery_enabled: false,
       companion_chat_enabled: true,
+      multi_hub_enabled: false,
     },
+    hub: HUB_BOOTSTRAP["zipgrip-chattogram"]!,
   },
 };
+
+export function getActiveHubZones(tenant: TenantConfig): DeliveryZone[] {
+  return tenant.hub?.zones.filter((zone) => zone.active) ?? [];
+}
+
+export function findActiveHubZone(
+  tenant: TenantConfig,
+  zoneId: string | null | undefined
+): DeliveryZone | null {
+  if (!zoneId) return null;
+  return tenant.hub?.zones.find((zone) => zone.id === zoneId && zone.active) ?? null;
+}
+
+export function getMinActiveZoneFee(tenant: TenantConfig): number {
+  const fees = getActiveHubZones(tenant).map((zone) => zone.deliveryFee);
+  return fees.length > 0 ? Math.min(...fees) : tenant.deliveryFees.insideMetro;
+}
+
+export function formatZoneEta(zone: DeliveryZone): string {
+  return `${zone.etaMinMinutes}–${zone.etaMaxMinutes} min`;
+}
 
 export const CATEGORIES: CategoryMeta[] = [
   {

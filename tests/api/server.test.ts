@@ -24,12 +24,19 @@ const ENV_KEYS_TO_CLEAR = [
   "NODE_ENV",
   "TRUST_PROXY",
   "DATA_FILE",
+  "DATABASE_URL",
+  "PGDATA_DIR",
+  "DATABASE_DRIVER",
+  "PG_POOL_MAX",
+  "DATABASE_SSL",
   "JWT_SIGNING_KEY",
   "DEMO_USER_PASSWORD",
   "ADMIN_EMAIL",
   "ADMIN_PASSWORD",
   "ADMIN_BOOTSTRAP_TOKEN",
   "ALLOW_ADMIN_BOOTSTRAP",
+  "ENABLE_MULTI_HUB",
+  "INSTANCE_ID",
   "GEMINI_API_KEY",
   "APP_URL",
   "GOOGLE_CLIENT_ID",
@@ -89,6 +96,10 @@ async function startServer(options: {
   env.PORT = String(port);
   env.HOST = "127.0.0.1";
   env.NODE_ENV = options.mode === "prod" ? "production" : "development";
+  // Isolate each test server from the workspace's ./data/pgdata unless explicitly overridden.
+  if (!options.env?.DATABASE_URL && !options.env?.PGDATA_DIR && !options.env?.DATA_FILE && !options.env?.DATABASE_DRIVER) {
+    env.PGDATA_DIR = "memory";
+  }
   Object.assign(env, options.env ?? {});
 
   const args = ["--import", "tsx", SERVER_ENTRY, ...(options.mode === "prod" ? ["--prod"] : [])];
@@ -1434,6 +1445,301 @@ describe("ZipGrip server — production mode", () => {
     });
     assert.equal(r.status, 200);
     assert.equal(r.data.userId, "usr_amina");
+  });
+
+  it("serves Dhaka special zones, caches responses with ETag/304, and enforces Idempotency-Key", async () => {
+    // Readiness & operational metadata headers for load balancers
+    let r = await api("/health/ready", { tenant: null });
+    assert.equal(r.status, 200);
+    assert.equal(r.data.status, "ok");
+    assert.equal(r.data.primaryCity, "Dhaka");
+    assert.equal(r.data.multiHubEnabled, false);
+    assert.ok(r.data.activeZones >= 6);
+    assert.ok(r.headers.get("x-request-id"));
+    assert.ok(r.headers.get("x-instance-id"));
+    assert.match(r.headers.get("server-timing") ?? "", /app;dur=/);
+
+    // Default tenant config exposes multi_hub_enabled=false for Dhaka-only rollout
+    r = await api("/api/v1/tenants/zipgrip-dhaka/config", { tenant: null });
+    assert.equal(r.status, 200);
+    assert.equal(r.data.features.multi_hub_enabled, false);
+    assert.ok(Array.isArray(r.data.hub.zones) && r.data.hub.zones.length >= 6);
+
+    // /api/v1/hub + ETag / 304 response-first caching
+    r = await api("/api/v1/hub");
+    assert.equal(r.status, 200);
+    assert.equal(r.data.city, "Dhaka");
+    const hubEtag = r.headers.get("etag");
+    assert.ok(hubEtag, "GET /api/v1/hub should return an ETag");
+    const cachedHub = await api("/api/v1/hub", { headers: { "If-None-Match": hubEtag } });
+    assert.equal(cachedHub.status, 304);
+    assert.equal(cachedHub.headers.get("x-zipgrip-cache"), "HIT");
+
+    // /api/v1/products ETag / 304 caching
+    const prodFirst = await api("/api/v1/products");
+    assert.equal(prodFirst.status, 200);
+    const prodEtag = prodFirst.headers.get("etag");
+    assert.ok(prodEtag);
+    const prodCached = await api("/api/v1/products", { headers: { "If-None-Match": prodEtag } });
+    assert.equal(prodCached.status, 304);
+
+    // Order placed against a Dhaka special zone with Idempotency-Key
+    const idemKey = `idem-order-${crypto.randomUUID()}`;
+    const zoneOrderBody = makeOrderBody([{ productId: 1, quantity: 1 }], {
+      area: "Uttara",
+      district: "Dhaka",
+      zoneId: "dhaka-uttara",
+    });
+
+    const firstOrder = await api("/api/v1/orders", {
+      method: "POST",
+      headers: { "Idempotency-Key": idemKey },
+      body: zoneOrderBody,
+    });
+    assert.equal(firstOrder.status, 201);
+    assert.equal(firstOrder.data.deliveryZoneId, "dhaka-uttara");
+    assert.equal(firstOrder.data.deliveryZoneName, "Uttara · Airport");
+    assert.equal(firstOrder.data.deliveryFee, 100);
+
+    // Replaying the exact same Idempotency-Key returns the original order with Idempotency-Replayed header
+    const replayedOrder = await api("/api/v1/orders", {
+      method: "POST",
+      headers: { "Idempotency-Key": idemKey },
+      body: zoneOrderBody,
+    });
+    assert.equal(replayedOrder.status, 201);
+    assert.equal(replayedOrder.headers.get("idempotency-replayed"), "true");
+    assert.equal(replayedOrder.data.orderNumber, firstOrder.data.orderNumber);
+
+    // Reusing the same Idempotency-Key for a different payload returns 409 Conflict
+    const conflictOrder = await api("/api/v1/orders", {
+      method: "POST",
+      headers: { "Idempotency-Key": idemKey },
+      body: makeOrderBody([{ productId: 1, quantity: 2 }], { zoneId: "dhaka-uttara" }),
+    });
+    assert.equal(conflictOrder.status, 409);
+
+    // Malformed Idempotency-Key returns 400 Bad Request
+    const badIdem = await api("/api/v1/orders", {
+      method: "POST",
+      headers: { "Idempotency-Key": "short" },
+      body: zoneOrderBody,
+    });
+    assert.equal(badIdem.status, 400);
+
+    // Invalid zoneId is rejected cleanly with 400 ValidationProblem
+    const invalidZone = await api("/api/v1/orders", {
+      method: "POST",
+      body: makeOrderBody([{ productId: 1, quantity: 1 }], { zoneId: "dhaka-unknown-zone" }),
+    });
+    assert.equal(invalidZone.status, 400);
+
+    // Admin can dynamically update a special zone fee & toggle active status, invalidating /api/v1/hub ETag
+    const patchedHub = await api("/api/v1/admin/hub/zones/dhaka-uttara", {
+      method: "PATCH",
+      token: adminToken,
+      body: { deliveryFee: 110, active: false },
+    });
+    assert.equal(patchedHub.status, 200);
+    const updatedUttara = patchedHub.data.zones.find((z: { id: string }) => z.id === "dhaka-uttara");
+    assert.equal(updatedUttara.deliveryFee, 110);
+    assert.equal(updatedUttara.active, false);
+
+    // Hub ETag changed after mutation
+    const hubAfterPatch = await api("/api/v1/hub", { headers: { "If-None-Match": hubEtag } });
+    assert.equal(hubAfterPatch.status, 200);
+    assert.notEqual(hubAfterPatch.headers.get("etag"), hubEtag);
+
+    // Paused zone cannot accept new orders
+    const pausedZoneOrder = await api("/api/v1/orders", {
+      method: "POST",
+      body: makeOrderBody([{ productId: 1, quantity: 1 }], { zoneId: "dhaka-uttara" }),
+    });
+    assert.equal(pausedZoneOrder.status, 400);
+
+    // Re-enable zone and restore fee
+    const restoredHub = await api("/api/v1/admin/hub/zones/dhaka-uttara", {
+      method: "PATCH",
+      token: adminToken,
+      body: { deliveryFee: 100, active: true },
+    });
+    assert.equal(restoredHub.status, 200);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Future multi-hub rollout flag (ENABLE_MULTI_HUB=true)
+// ---------------------------------------------------------------------------
+
+describe("ZipGrip server — future multi-hub feature flag", () => {
+  let server: RunningServer;
+
+  before(async () => {
+    server = await startServer({
+      mode: "prod",
+      env: { JWT_SIGNING_KEY: JWT_KEY, ENABLE_MULTI_HUB: "true" },
+    });
+  });
+
+  after(async () => {
+    await server.stop();
+  });
+
+  it("enables multi_hub_enabled dynamically when ENABLE_MULTI_HUB=true", async () => {
+    const ready = await call(server.baseUrl, "/health/ready", { tenant: null });
+    assert.equal(ready.status, 200);
+    assert.equal(ready.data.multiHubEnabled, true);
+
+    const cfg = await call(server.baseUrl, "/api/v1/tenants/zipgrip-dhaka/config", { tenant: null });
+    assert.equal(cfg.status, 200);
+    assert.equal(cfg.data.features.multi_hub_enabled, true);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Permanent PostgreSQL persistence, schema/index verification & restart test
+// ---------------------------------------------------------------------------
+
+describe("ZipGrip server — permanent PostgreSQL persistence and schema audit", () => {
+  let server: RunningServer;
+  let pgDir: string;
+  const pgEnv = () => ({
+    JWT_SIGNING_KEY: JWT_KEY,
+    ADMIN_BOOTSTRAP_TOKEN: BOOTSTRAP_TOKEN,
+    PGDATA_DIR: pgDir,
+  });
+
+  before(async () => {
+    pgDir = fs.mkdtempSync(path.join(os.tmpdir(), "zipgrip-pgdata-"));
+    server = await startServer({ mode: "prod", env: pgEnv() });
+  });
+
+  after(async () => {
+    await server.stop();
+    fs.rmSync(pgDir, { recursive: true, force: true });
+  });
+
+  it("persists users, Dhaka zone orders, overrides, and idempotency keys permanently across restarts", async () => {
+    const api = <T = any>(pathname: string, opts: CallOptions = {}) =>
+      call<T>(server.baseUrl, pathname, opts);
+
+    // 1. Live PostgreSQL readiness check
+    let r = await api("/health/ready", { tenant: null });
+    assert.equal(r.status, 200);
+    assert.equal(r.data.database.engine, "postgresql");
+    assert.equal(r.data.database.mode, "pglite-disk");
+    assert.equal(r.data.database.status, "ok");
+    assert.equal(typeof r.data.database.latencyMs, "number");
+
+    // 2. Bootstrap admin and inspect live PostgreSQL schema & indexes
+    r = await api("/api/v1/admin/bootstrap", {
+      method: "POST",
+      body: {
+        fullName: "PG Owner",
+        email: "pg-owner@zipgrip.test",
+        password: "PgOwnerPass123",
+        bootstrapToken: BOOTSTRAP_TOKEN,
+      },
+    });
+    assert.equal(r.status, 201);
+    const adminToken = r.data.accessToken as string;
+
+    r = await api("/api/v1/admin/database", { token: adminToken });
+    assert.equal(r.status, 200);
+    assert.equal(r.data.engine, "postgresql");
+    assert.equal(r.data.mode, "pglite-disk");
+    assert.match(r.data.version, /PostgreSQL/i);
+    assert.ok(r.data.tableCount >= 18, `expected >= 18 normalized tables, got ${r.data.tableCount}`);
+    assert.ok(r.data.indexCount >= 25, `expected >= 25 PostgreSQL indexes, got ${r.data.indexCount}`);
+    assert.ok(
+      r.data.migrations.some((m: { version: string }) => m.version === "001_initial_postgresql_schema")
+    );
+    assert.equal(r.data.rowCounts.products, 42);
+    assert.equal(r.data.rowCounts.delivery_zones, 9);
+
+    // 3. Register a customer, place an idempotent Dhaka special-zone order, and update zone + product
+    const email = `pg-shopper-${Date.now()}@zipgrip.test`;
+    r = await api("/api/v1/auth/register", {
+      method: "POST",
+      body: { fullName: "PG Shopper", email, password: "PgShopper123" },
+    });
+    assert.equal(r.status, 201);
+    const shopperToken = r.data.accessToken as string;
+
+    const idemKey = `pg-idem-${crypto.randomUUID()}`;
+    const orderPayload = makeOrderBody([{ productId: 1, quantity: 2 }], {
+      area: "Dhanmondi",
+      district: "Dhaka",
+      zoneId: "dhaka-dhanmondi",
+    });
+    r = await api("/api/v1/orders", {
+      method: "POST",
+      token: shopperToken,
+      headers: { "Idempotency-Key": idemKey },
+      body: orderPayload,
+    });
+    assert.equal(r.status, 201);
+    const orderNumber = r.data.orderNumber as string;
+    assert.equal(r.data.deliveryZoneId, "dhaka-dhanmondi");
+
+    // Admin updates Dhaka Mirpur zone fee & product 9 price
+    r = await api("/api/v1/admin/hub/zones/dhaka-mirpur", {
+      method: "PATCH",
+      token: adminToken,
+      body: { deliveryFee: 95 },
+    });
+    assert.equal(r.status, 200);
+
+    r = await api("/api/v1/admin/products/9", {
+      method: "PATCH",
+      token: adminToken,
+      body: { price: 1250, tag: "PG Persisted" },
+    });
+    assert.equal(r.status, 200);
+
+    // Allow post-response idempotency debounce (150ms) to flush cleanly to PostgreSQL before restart
+    await sleep(400);
+
+    // 4. Full server restart against the same permanent PGDATA_DIR
+    await server.stop();
+    server = await startServer({ mode: "prod", env: pgEnv() });
+    assert.match(server.output(), /Loaded persisted PostgreSQL state/);
+
+    // 5. Verify EVERY record survived permanently in PostgreSQL
+    r = await api(`/api/v1/orders/${orderNumber}`);
+    assert.equal(r.status, 200);
+    assert.equal(r.data.deliveryZoneId, "dhaka-dhanmondi");
+    assert.equal(r.data.items.length, 1);
+    assert.equal(r.data.items[0].quantity, 2);
+
+    // Replaying the same Idempotency-Key after restart returns the original order without duplicating it
+    r = await api("/api/v1/orders", {
+      method: "POST",
+      token: shopperToken,
+      headers: { "Idempotency-Key": idemKey },
+      body: orderPayload,
+    });
+    assert.equal(r.status, 201);
+    assert.equal(r.headers.get("idempotency-replayed"), "true");
+    assert.equal(r.data.orderNumber, orderNumber);
+
+    // Product override & Dhaka zone override survived restart
+    r = await api("/api/v1/products/9");
+    assert.equal(r.status, 200);
+    assert.equal(r.data.price, 1250);
+    assert.equal(r.data.tag, "PG Persisted");
+
+    r = await api("/api/v1/hub");
+    assert.equal(r.status, 200);
+    const mirpur = r.data.zones.find((z: { id: string }) => z.id === "dhaka-mirpur");
+    assert.equal(mirpur.deliveryFee, 95);
+
+    // Registered user can still log in after restart
+    r = await api("/api/v1/auth/login", {
+      method: "POST",
+      body: { email, password: "PgShopper123" },
+    });
+    assert.equal(r.status, 200);
   });
 });
 

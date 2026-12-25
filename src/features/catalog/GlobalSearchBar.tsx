@@ -3,7 +3,12 @@ import { Link, useNavigate } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { ArrowRight, Check, Clock, Plus, Search, TrendingUp, X } from "lucide-react";
 import { fetchProducts } from "@/lib/api/client";
-import { CATEGORIES, FEATURED_SLUGS, type Product } from "@/lib/api/catalogMeta";
+import {
+  CATEGORIES,
+  FEATURED_SLUGS,
+  productQueryKey,
+  type Product,
+} from "@/lib/api/catalogMeta";
 import { ARTISAN_MATERIALS, GOLD_FINISHES, getProductCraftMeta } from "@/lib/catalogFilters";
 import { useTenant } from "@/features/tenant/TenantContext";
 import { useCart } from "@/features/checkout/CartContext";
@@ -118,7 +123,7 @@ export function GlobalSearchBar({ className }: GlobalSearchBarProps) {
   const mobileInputRef = useRef<HTMLInputElement | null>(null);
 
   const { data: products } = useQuery({
-    queryKey: ["products", tenantId, "all"],
+    queryKey: productQueryKey(tenantId),
     queryFn: () => fetchProducts(tenantId),
     staleTime: 60_000,
   });
@@ -539,7 +544,7 @@ export function GlobalSearchBar({ className }: GlobalSearchBarProps) {
               data-testid="header-search-input"
               autoComplete="off"
               className={cn(
-                "h-9.5 w-36 rounded-full border border-line-strong bg-surface pl-9 text-[12.5px] font-medium text-ink shadow-[inset_0_1px_2px_rgba(14,24,40,0.04)] transition-all duration-200 placeholder:text-muted focus:border-[#c9a43b] focus:outline-none focus:ring-2 focus:ring-[#f0c400]/20 lg:w-36 xl:w-44 xl:focus:w-52 2xl:w-56 2xl:focus:w-64",
+                "h-10 w-44 rounded-full border border-line-strong bg-surface pl-9 text-[13.5px] font-medium text-ink shadow-[inset_0_1px_2px_rgba(14,24,40,0.04)] transition-all duration-200 placeholder:text-muted focus:border-[#c9a43b] focus:outline-none focus:ring-2 focus:ring-[#f0c400]/20 lg:w-44 xl:w-48 xl:text-sm xl:focus:w-56 2xl:w-60 2xl:focus:w-68",
                 query ? "pr-9" : "pr-3 2xl:pr-12"
               )}
             />

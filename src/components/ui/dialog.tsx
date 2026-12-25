@@ -14,7 +14,7 @@ export const DialogOverlay = React.forwardRef<
   <DialogPrimitive.Overlay
     ref={ref}
     className={cn(
-      "dialog-overlay-motion fixed inset-0 z-50 bg-overlay/55 backdrop-blur-sm data-[state=closed]:pointer-events-none",
+      "dialog-overlay-motion fixed inset-0 z-50 bg-overlay/55 backdrop-blur-sm data-[state=closed]:pointer-events-none dark:bg-[#050403]/74",
       className
     )}
     {...props}
@@ -37,13 +37,13 @@ export const DialogContent = React.forwardRef<
     <DialogPrimitive.Content
       ref={ref}
       className={cn(
-        "fixed z-50 bg-paper text-ink shadow-2xl focus:outline-none data-[state=closed]:pointer-events-none",
+        "fixed z-50 bg-paper text-ink shadow-2xl focus:outline-none data-[state=closed]:pointer-events-none dark:bg-[#161310] dark:shadow-[0_28px_84px_rgba(3,2,1,0.82)]",
         side === "center" &&
-          "dialog-modal-motion left-1/2 top-1/2 w-[calc(100%-2rem)] max-w-md -translate-x-1/2 -translate-y-1/2 rounded-lg border border-line p-6",
+          "dialog-modal-motion left-1/2 top-1/2 w-[calc(100%-2rem)] max-w-md -translate-x-1/2 -translate-y-1/2 rounded-lg border border-line p-6 dark:border-[#342c24]",
         side === "right" &&
-          "dialog-drawer-right-motion inset-y-0 right-0 flex h-full w-full max-w-md flex-col border-l border-line",
+          "dialog-drawer-right-motion inset-y-0 right-0 flex h-full w-full max-w-md flex-col border-l border-line dark:border-[#342c24]",
         side === "left" &&
-          "dialog-drawer-left-motion inset-y-0 left-0 flex h-full w-80 max-w-[85vw] flex-col border-r border-line",
+          "dialog-drawer-left-motion inset-y-0 left-0 flex h-full w-80 max-w-[85vw] flex-col border-r border-line dark:border-[#342c24]",
         className
       )}
       {...props}

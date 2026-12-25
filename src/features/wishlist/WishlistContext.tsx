@@ -10,7 +10,7 @@ import {
 } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { fetchProducts } from "@/lib/api/client";
-import type { Product } from "@/lib/api/catalogMeta";
+import { productQueryKey, type Product } from "@/lib/api/catalogMeta";
 import { useTenant } from "@/features/tenant/TenantContext";
 import { useCart } from "@/features/checkout/CartContext";
 
@@ -84,7 +84,7 @@ export function WishlistProvider({ children }: { children: ReactNode }) {
 
   // Share the same React Query cache key as CartContext and HomePage so products load once per tenant.
   const productsQuery = useQuery({
-    queryKey: ["products", tenantId, "all"],
+    queryKey: productQueryKey(tenantId),
     queryFn: () => fetchProducts(tenantId),
     staleTime: 60_000,
   });
