@@ -22,3 +22,5 @@ zipgrip-welcome-optimized.html
 
 # Cached raw source photos used only to rebuild public/assets
 public/assets/raw/
+# Generated design scratch exports (not used by the storefront)
+public/assets/aistudio/

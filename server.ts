@@ -2,9 +2,29 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import compression from "compression";
 import express from "express";
 import type { NextFunction, Request, Response } from "express";
 import { GoogleGenAI } from "@google/genai";
+
+// Load local environment variables from `.env` (Node's built-in loader, no extra dependency).
+// Variables already present in the process environment always take precedence.
+try {
+  if (typeof process.loadEnvFile === "function") {
+    const envPath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), ".env");
+    if (fs.existsSync(envPath)) process.loadEnvFile(envPath);
+  }
+} catch (err) {
+  console.warn("Could not load .env file:", err instanceof Error ? err.message : err);
+}
+
+const IS_PRODUCTION = process.env.NODE_ENV === "production" || process.argv.includes("--prod");
+
+// Only trust X-Forwarded-* headers when explicitly deployed behind a reverse proxy.
+const TRUST_PROXY_HOPS = Math.max(
+  0,
+  Number.parseInt(process.env.TRUST_PROXY ?? "0", 10) || 0
+);
 
 // ---------------------------------------------------------------------------
 // Types (matching openapi/zipgrip.openapi.json & src/lib/api/schema.d.ts)
@@ -701,10 +721,15 @@ const BUNDLES: BundleRecord[] = [
 // Crypto & Auth Helpers
 // ---------------------------------------------------------------------------
 
+const configuredJwtKey = process.env.JWT_SIGNING_KEY?.trim() ?? "";
+if (IS_PRODUCTION && configuredJwtKey.length < 32) {
+  console.warn(
+    "[security] JWT_SIGNING_KEY is missing or shorter than 32 characters. Using an ephemeral key: " +
+      "sessions will be invalidated on every restart and will not work across replicas."
+  );
+}
 const JWT_SECRET =
-  process.env.JWT_SIGNING_KEY && process.env.JWT_SIGNING_KEY.length >= 32
-    ? Buffer.from(process.env.JWT_SIGNING_KEY, "utf-8")
-    : crypto.randomBytes(32);
+  configuredJwtKey.length >= 32 ? Buffer.from(configuredJwtKey, "utf-8") : crypto.randomBytes(32);
 
 const ACCESS_TOKEN_TTL_SECONDS = 15 * 60;
 const REFRESH_TOKEN_TTL_MS = 7 * 24 * 60 * 60 * 1000;
@@ -777,11 +802,22 @@ function verifyJwt(token: string): { sub: string } | null {
     return null;
   }
   try {
+    const decodedHeader = JSON.parse(Buffer.from(header, "base64url").toString("utf-8")) as {
+      alg?: unknown;
+    };
+    if (decodedHeader.alg !== "HS256") return null;
+  } catch {
+    return null;
+  }
+  try {
     const decoded = JSON.parse(Buffer.from(payload, "base64url").toString("utf-8")) as {
       sub?: unknown;
       exp?: unknown;
+      iss?: unknown;
+      aud?: unknown;
     };
     if (typeof decoded.sub !== "string" || typeof decoded.exp !== "number") return null;
+    if (decoded.iss !== "zipgrip-api" || decoded.aud !== "zipgrip-web") return null;
     if (decoded.exp * 1000 <= Date.now()) return null;
     return { sub: decoded.sub };
   } catch {
@@ -798,15 +834,23 @@ function parseCookies(req: Request): Record<string, string> {
     if (idx <= 0) continue;
     const key = pair.slice(0, idx).trim();
     const val = pair.slice(idx + 1).trim();
-    if (key) result[key] = decodeURIComponent(val);
+    if (!key) continue;
+    try {
+      result[key] = decodeURIComponent(val);
+    } catch {
+      // Ignore malformed percent-encoding instead of failing the request.
+      result[key] = val;
+    }
   }
   return result;
 }
 
 function isSecureRequest(req: Request): boolean {
-  const forwardedProto = req.headers["x-forwarded-proto"];
-  if (typeof forwardedProto === "string" && forwardedProto.split(",")[0]?.trim() === "https") {
-    return true;
+  if (TRUST_PROXY_HOPS > 0) {
+    const forwardedProto = req.headers["x-forwarded-proto"];
+    if (typeof forwardedProto === "string" && forwardedProto.split(",")[0]?.trim() === "https") {
+      return true;
+    }
   }
   return req.secure || req.protocol === "https";
 }
@@ -818,10 +862,10 @@ function getAppUrl(req?: Request): string {
   }
   if (req) {
     const rawHost =
-      (typeof req.headers["x-forwarded-host"] === "string"
+      (TRUST_PROXY_HOPS > 0 && typeof req.headers["x-forwarded-host"] === "string"
         ? req.headers["x-forwarded-host"].split(",")[0]?.trim()
         : undefined) ?? req.headers.host;
-    if (rawHost) {
+    if (rawHost && /^[A-Za-z0-9.\-:[\]]+$/.test(rawHost)) {
       const proto = isSecureRequest(req) ? "https" : "http";
       return `${proto}://${rawHost}`;
     }
@@ -869,7 +913,10 @@ function clearRefreshCookie(req: Request, res: Response): void {
 function verifySameOriginForCookiePost(req: Request): boolean {
   const origin = req.headers.origin;
   if (!origin) return true;
-  const host = (req.headers["x-forwarded-host"] as string | undefined) ?? req.headers.host;
+  const host =
+    (TRUST_PROXY_HOPS > 0
+      ? (req.headers["x-forwarded-host"] as string | undefined)
+      : undefined) ?? req.headers.host;
   try {
     const parsedOrigin = new URL(origin);
     const configuredAppUrl = process.env.APP_URL?.trim();
@@ -905,6 +952,160 @@ const loyaltyByUserId = new Map<string, UserLoyaltyState>();
 const priceAlertsByKey = new Map<string, PriceAlertRecord>();
 const restockAlertsByKey = new Map<string, RestockAlertRecord>();
 const circleSubscribers = new Map<string, { email: string; tenantId: string; subscribedAtUtc: string }>();
+const reviewRewardKeys = new Set<string>();
+
+// ---------------------------------------------------------------------------
+// Optional Durable State (set DATA_FILE to persist across restarts)
+// ---------------------------------------------------------------------------
+
+const DATA_FILE = process.env.DATA_FILE?.trim() ?? "";
+
+interface PersistedState {
+  version: 1;
+  savedAtUtc: string;
+  users: UserRecord[];
+  oauthIdentities: Array<[string, string]>;
+  refreshTokens: RefreshTokenRecord[];
+  carts: Array<[string, CartLineDto[]]>;
+  userCarts: Array<[string, CartLineDto[]]>;
+  passwordResetTokens: Array<[string, { userId: string; expiresAtMs: number }]>;
+  orders: OrderRecord[];
+  reviews: Array<[string, ReviewRecord[]]>;
+  loyalty: Array<[string, UserLoyaltyState]>;
+  priceAlerts: Array<[string, PriceAlertRecord]>;
+  restockAlerts: Array<[string, RestockAlertRecord]>;
+  circleSubscribers: Array<[string, { email: string; tenantId: string; subscribedAtUtc: string }]>;
+  reviewRewardKeys: string[];
+  productOverrides: Array<{
+    id: number;
+    tenantId: string;
+    price: number;
+    tag: string;
+    inStock: boolean;
+  }>;
+}
+
+function loadPersistedState(): void {
+  if (!DATA_FILE || !fs.existsSync(DATA_FILE)) return;
+  try {
+    const raw = fs.readFileSync(DATA_FILE, "utf-8");
+    const state = JSON.parse(raw) as Partial<PersistedState>;
+    if (!state || typeof state !== "object") return;
+
+    for (const u of Array.isArray(state.users) ? state.users : []) {
+      if (!u || typeof u.id !== "string" || typeof u.email !== "string") continue;
+      usersById.set(u.id, u);
+      usersByEmail.set(u.email.toLowerCase(), u);
+    }
+    for (const [k, v] of Array.isArray(state.oauthIdentities) ? state.oauthIdentities : []) {
+      if (typeof k === "string" && typeof v === "string") oauthIdentities.set(k, v);
+    }
+    for (const t of Array.isArray(state.refreshTokens) ? state.refreshTokens : []) {
+      if (t && typeof t.tokenHash === "string") refreshTokensByHash.set(t.tokenHash, t);
+    }
+    for (const [k, v] of Array.isArray(state.carts) ? state.carts : []) {
+      if (typeof k === "string" && Array.isArray(v)) cartsByKey.set(k, v);
+    }
+    for (const [k, v] of Array.isArray(state.userCarts) ? state.userCarts : []) {
+      if (typeof k === "string" && Array.isArray(v)) userCartsByKey.set(k, v);
+    }
+    for (const [k, v] of Array.isArray(state.passwordResetTokens) ? state.passwordResetTokens : []) {
+      if (typeof k === "string" && v && typeof v.userId === "string") passwordResetTokensByHash.set(k, v);
+    }
+    for (const o of Array.isArray(state.orders) ? state.orders : []) {
+      if (o && typeof o.orderNumber === "string") ordersByNumber.set(o.orderNumber, o);
+    }
+    for (const [k, v] of Array.isArray(state.reviews) ? state.reviews : []) {
+      if (typeof k === "string" && Array.isArray(v)) reviewsByKey.set(k, v);
+    }
+    for (const [k, v] of Array.isArray(state.loyalty) ? state.loyalty : []) {
+      if (typeof k === "string" && v) loyaltyByUserId.set(k, v);
+    }
+    for (const [k, v] of Array.isArray(state.priceAlerts) ? state.priceAlerts : []) {
+      if (typeof k === "string" && v) priceAlertsByKey.set(k, v);
+    }
+    for (const [k, v] of Array.isArray(state.restockAlerts) ? state.restockAlerts : []) {
+      if (typeof k === "string" && v) restockAlertsByKey.set(k, v);
+    }
+    for (const [k, v] of Array.isArray(state.circleSubscribers) ? state.circleSubscribers : []) {
+      if (typeof k === "string" && v) circleSubscribers.set(k, v);
+    }
+    for (const k of Array.isArray(state.reviewRewardKeys) ? state.reviewRewardKeys : []) {
+      if (typeof k === "string") reviewRewardKeys.add(k);
+    }
+    for (const o of Array.isArray(state.productOverrides) ? state.productOverrides : []) {
+      const product = PRODUCTS.find((p) => p.tenantId === o.tenantId && p.id === o.id);
+      if (!product) continue;
+      if (Number.isFinite(o.price) && o.price > 0) product.price = Math.round(o.price);
+      if (typeof o.tag === "string" && o.tag.trim()) product.tag = o.tag.trim();
+      if (typeof o.inStock === "boolean") product.inStock = o.inStock;
+    }
+    console.log(
+      `Loaded persisted state from ${DATA_FILE} (${usersById.size} users, ${ordersByNumber.size} orders).`
+    );
+  } catch (err) {
+    console.warn(
+      `Could not read DATA_FILE '${DATA_FILE}': ${err instanceof Error ? err.message : String(err)}. Starting with seed data.`
+    );
+  }
+}
+
+let persistTimer: NodeJS.Timeout | null = null;
+let persistDirty = false;
+let lastPersistError = "";
+
+function persistStateNow(): void {
+  if (!DATA_FILE) return;
+  persistTimer = null;
+  persistDirty = false;
+  try {
+    const state: PersistedState = {
+      version: 1,
+      savedAtUtc: new Date().toISOString(),
+      users: [...usersById.values()],
+      oauthIdentities: [...oauthIdentities.entries()],
+      refreshTokens: [...refreshTokensByHash.values()],
+      carts: [...cartsByKey.entries()],
+      userCarts: [...userCartsByKey.entries()],
+      passwordResetTokens: [...passwordResetTokensByHash.entries()],
+      orders: [...ordersByNumber.values()],
+      reviews: [...reviewsByKey.entries()],
+      loyalty: [...loyaltyByUserId.entries()],
+      priceAlerts: [...priceAlertsByKey.entries()],
+      restockAlerts: [...restockAlertsByKey.entries()],
+      circleSubscribers: [...circleSubscribers.entries()],
+      reviewRewardKeys: [...reviewRewardKeys],
+      productOverrides: PRODUCTS.map((p) => ({
+        id: p.id,
+        tenantId: p.tenantId,
+        price: p.price,
+        tag: p.tag,
+        inStock: p.inStock,
+      })),
+    };
+    const dir = path.dirname(path.resolve(DATA_FILE));
+    fs.mkdirSync(dir, { recursive: true });
+    const tmpFile = `${DATA_FILE}.${process.pid}.tmp`;
+    fs.writeFileSync(tmpFile, JSON.stringify(state), { encoding: "utf-8", mode: 0o600 });
+    fs.renameSync(tmpFile, DATA_FILE);
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    if (message !== lastPersistError) {
+      lastPersistError = message;
+      console.error(`Failed to persist state to ${DATA_FILE}: ${message}`);
+    }
+  }
+}
+
+function schedulePersistState(): void {
+  if (!DATA_FILE) return;
+  persistDirty = true;
+  if (persistTimer) return;
+  persistTimer = setTimeout(persistStateNow, 250);
+  persistTimer.unref?.();
+}
+
+loadPersistedState();
 
 // ---------------------------------------------------------------------------
 // OAuth 2.0 State & Provider Configuration
@@ -1455,64 +1656,73 @@ function getOrInitLoyalty(userId: string): UserLoyaltyState {
   return state;
 }
 
-function buildLoyaltyDto(user: UserRecord) {
-  const state = getOrInitLoyalty(user.id);
-  const pointsBalance = state.purchasePoints + state.welcomePoints + state.reviewPoints;
+interface LoyaltyTierDefinition {
+  id: LoyaltyTierId;
+  label: string;
+  threshold: number;
+  multiplier: number;
+  perks: string[];
+}
 
-  const TIERS: ReadonlyArray<{
-    id: LoyaltyTierId;
-    label: string;
-    threshold: number;
-    multiplier: number;
-    perks: string[];
-  }> = [
-    {
-      id: "circle_member",
-      label: "Circle Member",
-      threshold: 0,
-      multiplier: 1,
-      perks: [
-        "1 point per ৳10 spent across all six worlds",
-        "Saved wishlist synced across your browser",
-        "Early notes on seasonal restocks and journal edits",
-      ],
-    },
-    {
-      id: "atelier_gold",
-      label: "Atelier Gold",
-      threshold: 1000,
-      multiplier: 1.5,
-      perks: [
-        "1.5× points multiplier on every order",
-        "Priority same-day dispatch window",
-        "Complimentary Signature Ribbon Box twice a year",
-        "Birthday celebration credit in your account",
-      ],
-    },
-    {
-      id: "maison_prive",
-      label: "Maison Privé",
-      threshold: 4000,
-      multiplier: 2,
-      perks: [
-        "2× points multiplier on all orders and gift sets",
-        "Unlimited complimentary luxury gift wrapping",
-        "Dedicated concierge assistance via hello@zipgrip.com",
-        "Private preview access to limited seasonal drops",
-      ],
-    },
-  ];
+const LOYALTY_TIERS: ReadonlyArray<LoyaltyTierDefinition> = [
+  {
+    id: "circle_member",
+    label: "Circle Member",
+    threshold: 0,
+    multiplier: 1,
+    perks: [
+      "1 point per ৳10 spent across all six worlds",
+      "Saved wishlist synced across your browser",
+      "Early notes on seasonal restocks and journal edits",
+    ],
+  },
+  {
+    id: "atelier_gold",
+    label: "Atelier Gold",
+    threshold: 1000,
+    multiplier: 1.5,
+    perks: [
+      "1.5× points multiplier on every order",
+      "Priority same-day dispatch window",
+      "Complimentary Signature Ribbon Box twice a year",
+      "Birthday celebration credit in your account",
+    ],
+  },
+  {
+    id: "maison_prive",
+    label: "Maison Privé",
+    threshold: 4000,
+    multiplier: 2,
+    perks: [
+      "2× points multiplier on all orders and gift sets",
+      "Unlimited complimentary luxury gift wrapping",
+      "Dedicated concierge assistance via hello@zipgrip.com",
+      "Private preview access to limited seasonal drops",
+    ],
+  },
+];
 
+function getLoyaltyTierInfo(pointsBalance: number): {
+  activeTier: LoyaltyTierDefinition;
+  nextTierDef: LoyaltyTierDefinition | null;
+} {
   let activeIdx = 0;
-  for (let i = TIERS.length - 1; i >= 0; i -= 1) {
-    if (pointsBalance >= TIERS[i]!.threshold) {
+  for (let i = LOYALTY_TIERS.length - 1; i >= 0; i -= 1) {
+    if (pointsBalance >= LOYALTY_TIERS[i]!.threshold) {
       activeIdx = i;
       break;
     }
   }
+  return {
+    activeTier: LOYALTY_TIERS[activeIdx]!,
+    nextTierDef: activeIdx < LOYALTY_TIERS.length - 1 ? LOYALTY_TIERS[activeIdx + 1]! : null,
+  };
+}
 
-  const activeTier = TIERS[activeIdx]!;
-  const nextTierDef = activeIdx < TIERS.length - 1 ? TIERS[activeIdx + 1]! : null;
+function buildLoyaltyDto(user: UserRecord) {
+  const state = getOrInitLoyalty(user.id);
+  const pointsBalance = state.purchasePoints + state.welcomePoints + state.reviewPoints;
+  const { activeTier, nextTierDef } = getLoyaltyTierInfo(pointsBalance);
   const progressPercent = nextTierDef
     ? Math.max(
         0,
@@ -1649,6 +1859,8 @@ function buildOrderTrackingDto(order: OrderRecord) {
 }
 
 function seedRecentOrders(): void {
+  // Never overwrite live/persisted orders with demo seeds.
+  if (ordersByNumber.size > 0) return;
   const now = Date.now();
   const findProduct = (tenantId: string, id: number): OrderItemSummary | null => {
     const p = PRODUCTS.find((item) => item.tenantId === tenantId && item.id === id);
@@ -1936,6 +2148,7 @@ function seedProductReviews(): void {
   ];
 
   const now = Date.now();
+  if (reviewsByKey.size > 0) return;
   for (const product of PRODUCTS) {
     const seed = SEED_REVIEWS.find((s) => s.slug === product.slug);
     const items: ReviewRecord[] = seed
@@ -1969,10 +2182,16 @@ function seedProductReviews(): void {
 
 seedProductReviews();
 
-// Optionally seed a sample customer account when configured via environment variable.
-const demoSeedPassword = process.env.DEMO_USER_PASSWORD?.trim();
+// Seed the demo customer account. Locally (non-production) the documented demo credentials always
+// work; in production the account is only seeded when DEMO_USER_PASSWORD is explicitly provided.
+const demoSeedPassword =
+  process.env.DEMO_USER_PASSWORD?.trim() && (process.env.DEMO_USER_PASSWORD?.trim().length ?? 0) >= 8
+    ? process.env.DEMO_USER_PASSWORD.trim()
+    : IS_PRODUCTION
+      ? ""
+      : "StrongPass123!";
 
-if (demoSeedPassword && demoSeedPassword.length >= 8) {
+if (demoSeedPassword && !usersById.has("usr_amina") && !usersByEmail.has("amina@zipgrip.com")) {
   const demoUser: UserRecord = {
     id: "usr_amina",
     fullName: "Amina Rahman",
@@ -1992,6 +2211,9 @@ const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 // Optionally seed an administrator account from server-side environment variables.
 const envAdminEmail = process.env.ADMIN_EMAIL?.trim().toLowerCase() ?? "";
 const envAdminPassword = process.env.ADMIN_PASSWORD?.trim() ?? "";
+const adminBootstrapToken = process.env.ADMIN_BOOTSTRAP_TOKEN?.trim() ?? "";
+const isAdminBootstrapAllowed = (): boolean =>
+  !IS_PRODUCTION || process.env.ALLOW_ADMIN_BOOTSTRAP === "true" || adminBootstrapToken.length >= 16;
 
 if (envAdminEmail && EMAIL_PATTERN.test(envAdminEmail) && envAdminPassword.length >= 8) {
   const existing = usersByEmail.get(envAdminEmail);
@@ -2049,9 +2271,25 @@ function sendValidationProblem(res: Response, errors: Record<string, string[]>):
 
 function createRateLimiter(maxPerMinute: number) {
   const buckets = new Map<string, { count: number; resetAt: number }>();
+  const MAX_BUCKETS = 50_000;
+  let lastSweep = Date.now();
   return (req: Request, res: Response, next: NextFunction): void => {
     const now = Date.now();
-    const key = req.ip ?? "unknown";
+    // Evict expired buckets so the limiter cannot grow without bound.
+    if (now - lastSweep >= 60_000 || buckets.size > MAX_BUCKETS) {
+      lastSweep = now;
+      for (const [bucketKey, value] of buckets) {
+        if (value.resetAt <= now) buckets.delete(bucketKey);
+      }
+      while (buckets.size > MAX_BUCKETS) {
+        const oldestKey = buckets.keys().next().value;
+        if (oldestKey === undefined) break;
+        buckets.delete(oldestKey);
+      }
+    }
+    // req.ip only honours X-Forwarded-For when TRUST_PROXY is configured, so clients
+    // cannot spoof this key on a direct connection.
+    const key = req.ip ?? req.socket.remoteAddress ?? "unknown";
     const entry = buckets.get(key);
     if (!entry || entry.resetAt <= now) {
       buckets.set(key, { count: 1, resetAt: now + 60_000 });
@@ -2079,14 +2317,30 @@ function createRateLimiter(maxPerMinute: number) {
 // ---------------------------------------------------------------------------
 
 const app = express();
-app.set("trust proxy", 1);
+if (TRUST_PROXY_HOPS > 0) {
+  app.set("trust proxy", TRUST_PROXY_HOPS);
+}
 app.disable("x-powered-by");
+// Compress text responses (HTML, JS, CSS, JSON, SVG) over 1 KB with gzip/deflate.
+// Images and WebP assets are already compressed and are skipped by the middleware's content-type filter.
+app.use(compression({ threshold: 1024 }));
 app.use(express.json({ limit: "256kb" }));
 
-// Safe baseline security headers on API responses (avoid X-Frame-Options: DENY on HTML so preview iframe works).
-app.use("/api", (_req, res, next) => {
+// Baseline security headers on every response (API, static assets and HTML).
+app.use((_req, res, next) => {
   res.setHeader("X-Content-Type-Options", "nosniff");
   res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
+  res.setHeader("X-Frame-Options", "SAMEORIGIN");
+  res.setHeader("Permissions-Policy", "camera=(), geolocation=(), microphone=(self)");
+  res.setHeader("Cross-Origin-Opener-Policy", "same-origin-allow-popups");
+  next();
+});
+
+// Persist state after any mutating API request when DATA_FILE is configured.
+app.use("/api", (req, _res, next) => {
+  if (req.method !== "GET" && req.method !== "HEAD" && req.method !== "OPTIONS") {
+    schedulePersistState();
+  }
   next();
 });
 
@@ -2376,6 +2630,16 @@ app.post("/api/v1/products/:productId/reviews", reviewWriteLimiter, (req: Tenant
     return;
   }
 
+  const reviewer = getOptionalBearerUser(req);
+  const verifiedPurchase = reviewer
+    ? [...ordersByNumber.values()].some(
+        (o) =>
+          o.tenantId === tenantId &&
+          o.userId === reviewer.id &&
+          o.items.some((item) => item.productId === productId)
+      )
+    : false;
+
   const key = `${tenantId}:${productId}`;
   const current = reviewsByKey.get(key) ?? [];
   const created: ReviewRecord = {
@@ -2386,9 +2650,19 @@ app.post("/api/v1/products/:productId/reviews", reviewWriteLimiter, (req: Tenant
     rating: rating as number,
     title,
     comment,
-    verifiedPurchase: false,
+    verifiedPurchase,
     createdAtUtc: new Date().toISOString(),
   };
+
+  // Verified members earn a one-time review bonus per product; unverified reviews earn nothing.
+  if (reviewer && verifiedPurchase) {
+    const rewardKey = `${tenantId}:${reviewer.id}:${productId}`;
+    if (!reviewRewardKeys.has(rewardKey)) {
+      reviewRewardKeys.add(rewardKey);
+      const loyalty = getOrInitLoyalty(reviewer.id);
+      loyalty.reviewPoints += 50;
+    }
+  }
 
   const next = [created, ...current].slice(0, MAX_REVIEWS_PER_PRODUCT);
   reviewsByKey.set(key, next);
@@ -2936,14 +3210,20 @@ app.post("/api/v1/orders", checkoutLimiter, (req: TenantScopedRequest, res: Resp
 
   if (authenticatedUser) {
     const loyalty = getOrInitLoyalty(authenticatedUser.id);
-    const earned = Math.max(0, Math.floor((subtotal - productDiscountForLoyalty + giftWrapFee) / 10));
-    loyalty.purchasePoints += earned;
+    const balanceBefore = loyalty.purchasePoints + loyalty.welcomePoints + loyalty.reviewPoints;
+    const { activeTier } = getLoyaltyTierInfo(balanceBefore);
+    const basePoints = Math.max(0, Math.floor((subtotal - productDiscountForLoyalty + giftWrapFee) / 10));
+    // Apply the member's advertised tier multiplier (1× / 1.5× / 2×).
+    loyalty.purchasePoints += Math.floor(basePoints * activeTier.multiplier);
   }
 
-  // Clear associated cart if X-Cart-Id was sent.
+  // Clear associated server-side carts (guest cart id + signed-in member cart).
   const cartId = getValidCartId(req);
   if (cartId) {
     cartsByKey.delete(`${tenantId}:${cartId}`);
+    if (authenticatedUser) {
+      userCartsByKey.delete(`${tenantId}:${authenticatedUser.id}`);
+    }
   }
 
   res
@@ -3019,6 +3299,8 @@ app.get("/api/v1/orders/:orderNumber", checkoutLimiter, (req: TenantScopedReques
 // ---------------------------------------------------------------------------
 
 const authLimiter = createRateLimiter(600);
+// Tighter limit for credential endpoints (login, register, password reset, admin claim).
+const sensitiveAuthLimiter = createRateLimiter(30);
 
 function issueSession(user: UserRecord, tenantId: string, req: Request, res: Response) {
   const access = createJwt(user);
@@ -3048,7 +3330,7 @@ function issueSession(user: UserRecord, tenantId: string, req: Request, res: Res
   };
 }
 
-app.post("/api/v1/auth/register", authLimiter, (req: TenantScopedRequest, res: Response) => {
+app.post("/api/v1/auth/register", sensitiveAuthLimiter, (req: TenantScopedRequest, res: Response) => {
   const body = (req.body ?? {}) as Record<string, unknown>;
   const errors: Record<string, string[]> = {};
 
@@ -3108,7 +3390,7 @@ app.post("/api/v1/auth/register", authLimiter, (req: TenantScopedRequest, res: R
   res.status(201).location("/api/v1/auth/me").json(session);
 });
 
-app.post("/api/v1/auth/login", authLimiter, (req: TenantScopedRequest, res: Response) => {
+app.post("/api/v1/auth/login", sensitiveAuthLimiter, (req: TenantScopedRequest, res: Response) => {
   const body = (req.body ?? {}) as Record<string, unknown>;
   const errors: Record<string, string[]> = {};
 
@@ -3263,7 +3545,7 @@ app.get("/api/v1/auth/loyalty", authLimiter, (req: TenantScopedRequest, res: Res
   res.json(buildLoyaltyDto(user));
 });
 
-app.post("/api/v1/auth/forgot-password", authLimiter, (req: TenantScopedRequest, res: Response) => {
+app.post("/api/v1/auth/forgot-password", sensitiveAuthLimiter, (req: TenantScopedRequest, res: Response) => {
   const body = (req.body ?? {}) as Record<string, unknown>;
   const email = typeof body.email === "string" ? body.email.trim().toLowerCase() : "";
   if (!email || !EMAIL_PATTERN.test(email) || email.length > 256) {
@@ -3362,9 +3644,12 @@ app.get("/api/v1/admin/bootstrap-status", authLimiter, (_req: Request, res: Resp
   const envOverride = Boolean(
     envAdminEmail && EMAIL_PATTERN.test(envAdminEmail) && envAdminPassword.length >= 8
   );
+  const adminConfigured = hasAnyAdmin() || envOverride;
   res.json({
-    adminConfigured: hasAnyAdmin() || envOverride,
+    adminConfigured,
     envOverride,
+    bootstrapAllowed: !adminConfigured && isAdminBootstrapAllowed(),
+    bootstrapTokenRequired: adminBootstrapToken.length > 0,
     roles: VALID_ROLES.map((role) => ({
       id: role,
       label: ROLE_METADATA[role].label,
@@ -3374,7 +3659,7 @@ app.get("/api/v1/admin/bootstrap-status", authLimiter, (_req: Request, res: Resp
   });
 });
 
-app.post("/api/v1/admin/bootstrap", authLimiter, (req: TenantScopedRequest, res: Response) => {
+app.post("/api/v1/admin/bootstrap", sensitiveAuthLimiter, (req: TenantScopedRequest, res: Response) => {
   const envOverride = Boolean(
     envAdminEmail && EMAIL_PATTERN.test(envAdminEmail) && envAdminPassword.length >= 8
   );
@@ -3387,6 +3672,32 @@ app.post("/api/v1/admin/bootstrap", authLimiter, (req: TenantScopedRequest, res:
       "https://tools.ietf.org/html/rfc9110#section-15.5.10"
     );
     return;
+  }
+  if (!isAdminBootstrapAllowed()) {
+    sendProblem(
+      res,
+      403,
+      "Administrator setup is disabled",
+      "Set ADMIN_EMAIL and ADMIN_PASSWORD before starting the production server, or supply ADMIN_BOOTSTRAP_TOKEN to allow a one-time claim.",
+      "https://tools.ietf.org/html/rfc9110#section-15.5.4"
+    );
+    return;
+  }
+  if (adminBootstrapToken.length > 0) {
+    const provided =
+      typeof req.body?.bootstrapToken === "string" ? req.body.bootstrapToken.trim() : "";
+    const lhs = crypto.createHash("sha256").update(provided).digest();
+    const rhs = crypto.createHash("sha256").update(adminBootstrapToken).digest();
+    if (!crypto.timingSafeEqual(lhs, rhs)) {
+      sendProblem(
+        res,
+        403,
+        "Invalid setup token",
+        "The administrator setup token is missing or incorrect.",
+        "https://tools.ietf.org/html/rfc9110#section-15.5.4"
+      );
+      return;
+    }
   }
 
   const body = (req.body ?? {}) as Record<string, unknown>;
@@ -3565,14 +3876,42 @@ app.patch(
     }
 
     const body = (req.body ?? {}) as Record<string, unknown>;
-    let notifiedCount = 0;
-    if (body.inStock !== undefined) {
-      if (typeof body.inStock !== "boolean") {
-        sendValidationProblem(res, { InStock: ["Availability must be a boolean."] });
+    const nextInStock = body.inStock;
+    const nextPriceRaw = body.price;
+    const nextTagRaw = body.tag;
+
+    // Validate the whole patch first so a rejected field never leaves partial mutations behind.
+    if (nextInStock !== undefined && typeof nextInStock !== "boolean") {
+      sendValidationProblem(res, { InStock: ["Availability must be a boolean."] });
+      return;
+    }
+    let normalizedPrice: number | undefined;
+    if (nextPriceRaw !== undefined) {
+      const parsedPrice = typeof nextPriceRaw === "number" ? nextPriceRaw : Number(nextPriceRaw);
+      if (typeof nextPriceRaw === "boolean" || !Number.isFinite(parsedPrice) || parsedPrice <= 0 || parsedPrice > 1_000_000) {
+        sendValidationProblem(res, { Price: ["Price must be between 1 and 1,000,000."] });
         return;
       }
-      const restocked = !product.inStock && body.inStock;
-      product.inStock = body.inStock;
+      normalizedPrice = Math.round(parsedPrice);
+    }
+    let normalizedTag: string | undefined;
+    if (nextTagRaw !== undefined) {
+      if (typeof nextTagRaw !== "string") {
+        sendValidationProblem(res, { Tag: ["Tag must be text."] });
+        return;
+      }
+      const trimmedTag = stripControlChars(nextTagRaw);
+      if (!trimmedTag || trimmedTag.length > 40) {
+        sendValidationProblem(res, { Tag: ["Tag must be between 1 and 40 characters."] });
+        return;
+      }
+      normalizedTag = trimmedTag;
+    }
+
+    let notifiedCount = 0;
+    if (typeof nextInStock === "boolean") {
+      const restocked = !product.inStock && nextInStock;
+      product.inStock = nextInStock;
       if (restocked) {
         const prefix = `${tenantId}:${product.id}:`;
         for (const key of [...restockAlertsByKey.keys()]) {
@@ -3583,27 +3922,11 @@ app.patch(
         }
       }
     }
-
-    if (body.price !== undefined) {
-      const nextPrice = Number(body.price);
-      if (!Number.isFinite(nextPrice) || nextPrice <= 0 || nextPrice > 1_000_000) {
-        sendValidationProblem(res, { Price: ["Price must be between 1 and 1,000,000."] });
-        return;
-      }
-      product.price = Math.round(nextPrice);
+    if (normalizedPrice !== undefined) {
+      product.price = normalizedPrice;
     }
-
-    if (body.tag !== undefined) {
-      if (typeof body.tag !== "string") {
-        sendValidationProblem(res, { Tag: ["Tag must be text."] });
-        return;
-      }
-      const nextTag = body.tag.trim();
-      if (!nextTag || nextTag.length > 40) {
-        sendValidationProblem(res, { Tag: ["Tag must be between 1 and 40 characters."] });
-        return;
-      }
-      product.tag = nextTag;
+    if (normalizedTag !== undefined) {
+      product.tag = normalizedTag;
     }
 
     res.json({
@@ -5443,33 +5766,143 @@ app.use("/api", (_req, res) => {
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number.parseInt(process.env.PORT ?? "3000", 10) || 3000;
-const HOST = "0.0.0.0";
+// Bind loopback by default; set HOST=0.0.0.0 explicitly to expose the server on a network/container.
+const HOST = process.env.HOST?.trim() || "127.0.0.1";
+
+const PRODUCTION_CSP = [
+  "default-src 'self'",
+  "base-uri 'self'",
+  "object-src 'none'",
+  "frame-ancestors 'self'",
+  "form-action 'self'",
+  // Scripts are restricted to same-origin bundles plus the single hashed theme bootstrap in index.html.
+  // style-src keeps 'unsafe-inline': Radix/scroll-lock primitives and React set inline style attributes
+  // at runtime (dialogs, positioning), and removing it produces CSP violations in real browsers.
+  "script-src 'self' 'sha256-szGV39borMX0eBqpVquqS+bKP0BzKldz0piOGwo0Zik='",
+  "style-src 'self' 'unsafe-inline'",
+  "img-src 'self' data: blob:",
+  "font-src 'self' data:",
+  "media-src 'self' blob:",
+  "connect-src 'self'",
+].join("; ");
+
+function registerErrorHandler(): void {
+  app.use((err: unknown, _req: Request, res: Response, next: NextFunction) => {
+    if (res.headersSent) {
+      next(err);
+      return;
+    }
+    const e = err as { type?: string; status?: number; statusCode?: number } | undefined;
+    const status =
+      typeof e?.status === "number"
+        ? e.status
+        : typeof e?.statusCode === "number"
+          ? e.statusCode
+          : 500;
+    if (e?.type === "entity.parse.failed") {
+      sendProblem(res, 400, "Malformed JSON", "The request body must be valid JSON.");
+      return;
+    }
+    if (e?.type === "entity.too.large") {
+      sendProblem(res, 413, "Payload too large", "Request bodies must be 256 KB or smaller.");
+      return;
+    }
+    if (status >= 400 && status < 500) {
+      sendProblem(res, status, "Bad request", "The request could not be processed.");
+      return;
+    }
+    console.error("Unhandled request error:", err instanceof Error ? err.stack ?? err.message : err);
+    sendProblem(res, 500, "Internal server error", "An unexpected error occurred. Please try again.");
+  });
+}
 
 async function start(): Promise<void> {
-  const isProd = process.env.NODE_ENV === "production";
+  const isProd = IS_PRODUCTION;
   const distDir = path.resolve(__dirname, "dist");
+  const indexHtmlPath = path.resolve(distDir, "index.html");
 
   if (!isProd) {
     const { createServer: createViteServer } = await import("vite");
     const vite = await createViteServer({
       server: {
         middlewareMode: true,
-        host: HOST,
         allowedHosts: true,
       },
       appType: "spa",
     });
     app.use(vite.middlewares);
-  } else if (fs.existsSync(distDir)) {
-    app.use(express.static(distDir));
-    app.get("/{*splat}", (_req, res) => {
-      res.sendFile(path.resolve(distDir, "index.html"));
+  } else if (fs.existsSync(indexHtmlPath)) {
+    app.use(
+      express.static(distDir, {
+        index: false,
+        setHeaders: (res, filePath) => {
+          const rel = path.relative(distDir, filePath).replace(/\\/g, "/");
+          if (rel.startsWith("assets/")) {
+            // Vite emits content-hashed filenames for everything under assets/.
+            res.setHeader("Cache-Control", "public, max-age=31536000, immutable");
+          } else if (rel.startsWith("fonts/")) {
+            res.setHeader("Cache-Control", "public, max-age=604800");
+          } else {
+            res.setHeader("Cache-Control", "public, max-age=0, must-revalidate");
+          }
+        },
+      })
+    );
+    // SPA history fallback for client-side routes; missing static files return a real 404.
+    app.get("/{*splat}", (req, res) => {
+      if (
+        req.path.startsWith("/api") ||
+        req.path.startsWith("/assets/") ||
+        req.path.startsWith("/fonts/") ||
+        /\.[A-Za-z0-9]{1,8}$/.test(req.path)
+      ) {
+        res.status(404).type("text/plain").send("Not found");
+        return;
+      }
+      res.setHeader("Cache-Control", "no-cache");
+      res.setHeader("Content-Security-Policy", PRODUCTION_CSP);
+      res.sendFile(indexHtmlPath);
     });
+  } else {
+    console.error(
+      `[fatal] Production mode requires a built SPA at ${distDir}. Run "npm run build" first.`
+    );
+    process.exitCode = 1;
+    return;
   }
 
-  app.listen(PORT, HOST, () => {
-    console.log(`ZipGrip storefront + API listening on http://${HOST}:${PORT}`);
+  // Registered last so JSON parsing errors, API errors and static/Vite errors all become ProblemDetails.
+  registerErrorHandler();
+
+  const server = app.listen(PORT, HOST, () => {
+    const mode = isProd ? "production" : "development";
+    console.log(`ZipGrip storefront + API (${mode}) listening on http://${HOST}:${PORT}`);
+    if (DATA_FILE) console.log(`State persistence enabled: ${path.resolve(DATA_FILE)}`);
   });
+
+  // Safety-net periodic flush in case a debounced write is missed (process kept alive by traffic).
+  if (DATA_FILE) {
+    const flushInterval = setInterval(() => {
+      if (persistDirty) persistStateNow();
+    }, 30_000);
+    flushInterval.unref?.();
+  }
+
+  let shuttingDown = false;
+  const shutdown = (signal: string) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    try {
+      persistStateNow();
+    } catch {
+      // already logged inside persistStateNow
+    }
+    server.close(() => process.exit(0));
+    setTimeout(() => process.exit(0), 3000).unref();
+    console.log(`Received ${signal}; shutting down.`);
+  };
+  process.once("SIGINT", () => shutdown("SIGINT"));
+  process.once("SIGTERM", () => shutdown("SIGTERM"));
 }
 
 void start();

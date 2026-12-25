@@ -101,8 +101,13 @@ export function Header() {
 
   return (
     <>
-      <div className="bg-announcement px-3 py-2 text-center text-[10px] font-semibold uppercase leading-snug tracking-[0.14em] text-navy sm:px-4 sm:text-[11px]">
+      <div className="relative bg-announcement px-3 py-2 text-center text-[10px] font-semibold uppercase leading-snug tracking-[0.14em] text-navy sm:px-4 sm:text-[11px]">
         {tenant.announcement}
+        {/* Desktop / laptop region switcher lives in the announcement bar so the header never crowds. */}
+        <TenantSwitcher
+          bar
+          className="absolute right-4 top-1/2 hidden -translate-y-1/2 lg:inline-flex xl:right-6"
+        />
       </div>
 
       <header className="sticky top-0 z-30 border-b border-line bg-paper/95 backdrop-blur-md transition-colors duration-200">
@@ -349,7 +354,8 @@ export function Header() {
               className="btn-ivory-luminous inline-flex h-9 shrink-0 items-center justify-center gap-1.5 rounded-full px-2.5 font-sans text-[12.5px] font-semibold tracking-[-0.01em] text-navy-deep transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] hover:-translate-y-[0.5px] active:translate-y-0 active:scale-[0.97] focus-visible:outline-2 focus-visible:outline-navy sm:h-10 sm:gap-2 sm:px-3.5 sm:text-[13px]"
             >
               <ShoppingBag className="h-4 w-4 shrink-0 text-navy" strokeWidth={1.75} aria-hidden="true" />
-              <span className="hidden sm:inline">Bag</span>
+              {/* The non-breaking space keeps the visible label ("Bag 0") a contiguous substring of the aria-label. */}
+              <span className="hidden sm:inline">Bag&nbsp;</span>
               <span
                 ref={bagBadgeRef}
                 data-testid="bag-count"
@@ -385,7 +391,7 @@ export function Header() {
             </DialogDescription>
           </div>
 
-          <div className="border-b border-line px-5 py-4 sm:px-6 md:hidden">
+          <div className="border-b border-line px-5 py-4 sm:px-6">
             <p className="mb-2 text-xs font-medium text-muted">Delivery hub</p>
             <TenantSwitcher compact />
           </div>

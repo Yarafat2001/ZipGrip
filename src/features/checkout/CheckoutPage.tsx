@@ -236,8 +236,8 @@ export function CheckoutPage() {
     );
   }
 
-  const handleSubmit = async (e: FormEvent) => {
-    e.preventDefault();
+  const handleSubmit = async (e?: FormEvent) => {
+    e?.preventDefault();
     setFieldErrors({});
 
     const parsed = checkoutSchema.safeParse({
@@ -328,11 +328,8 @@ export function CheckoutPage() {
       </h1>
       <p className="mt-1.5 text-sm text-secondary">Dispatching via {tenant.name}.</p>
 
-      <form
-        onSubmit={handleSubmit}
-        className="mt-8 grid gap-8 lg:grid-cols-[1.22fr_0.78fr]"
-        noValidate
-      >
+      {/* Not a <form>: PromoCodePanel renders its own form and HTML forbids nested forms. */}
+      <div className="mt-8 grid gap-8 lg:grid-cols-[1.22fr_0.78fr]">
         <div className="space-y-6">
           <fieldset className="border border-line bg-surface p-5 sm:p-7">
             <legend className="font-sans text-2xl font-semibold text-navy">1. Contact details</legend>
@@ -650,17 +647,18 @@ export function CheckoutPage() {
           </div>
 
           <Button
-            type="submit"
+            type="button"
             variant="primary"
             size="lg"
             className="mt-6 w-full"
             disabled={submitting}
+            onClick={() => void handleSubmit()}
             data-testid="place-order-btn"
           >
             {submitting ? "Placing order…" : "Place order"}
           </Button>
         </aside>
-      </form>
+      </div>
     </section>
   );
 }

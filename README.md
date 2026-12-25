@@ -1,108 +1,187 @@
 # ZipGrip Delivery
 
-A full-stack, multi-tenant storefront for **ZipGrip Delivery** — curated pantry, skincare, style,
+A full-stack, multi-tenant storefront for **ZipGrip Delivery** - curated pantry, skincare, style,
 home, family and gifting finds dispatched same-day across Dhaka and Chattogram. The visual language
-is Direction 1, **“Dhaka Morning Parcel”**: warm paper surfaces, deep navy accents, a marigold
+is Direction 1, **"Dhaka Morning Parcel"**: warm paper surfaces, deep navy accents, a marigold
 highlight, editorial serif headlines and calm hairline details.
 
 - **Frontend:** React 19 + TypeScript (strict) + Vite 8 + Tailwind CSS 4, React Router, TanStack Query,
   `openapi-fetch` against the real API, self-hosted fonts, self-hosted WebP media.
-- **Backend:** ASP.NET Core Minimal API on `.NET 9` using Vertical Slice Architecture, EF Core (SQLite
-  for local dev), multi-tenant global query filters, JWT auth, HttpOnly refresh cookies, rate limiting,
-  output caching and HybridCache (Redis-ready).
+- **Backend:** a single Express 5 server (`server.ts`) that hosts the API and the SPA on the same
+  origin/port - Vite middleware in development, static `dist/` in production. It ships with JWT auth
+  (in-memory access token + HttpOnly refresh cookie), scrypt password hashing, per-tenant data,
+  rate limiting, CSP/security headers, and optional JSON snapshot persistence. No mock API fallbacks.
+
+> The original ASP.NET Core 9 backend (Vertical Slice Architecture, EF Core + SQLite) is kept under
+> `backend/` as a reference implementation. It is **not** required to run the storefront; the unified
+> `server.ts` is the active backend. See [Legacy .NET backend](#legacy-net-backend) below.
 
 ## Repository layout
 
 | Path | Purpose |
 | --- | --- |
-| `src/` | SPA source: feature slices `catalog`, `bundles`, `checkout`, `tenant`, `auth`; shared UI and `lib/api`. |
-| `backend/ZipGrip.Api/` | Minimal API host and vertical slices (`Features/Auth`, `Catalog`, `Cart`, `Orders`, `Tenants`). |
-| `backend/ZipGrip.Api.Tests/` | 20 HTTP integration tests using `WebApplicationFactory` and a throwaway SQLite database. |
+| `server.ts` | Unified Express 5 API + SPA host (`tsx server.ts` in dev, `--prod` for built assets). |
+| `src/` | SPA source: feature slices `catalog`, `bundles`, `checkout`, `tenant`, `auth`, `orders`, `wishlist`, `concierge`; shared UI and `lib/api`. |
 | `public/assets/` | 34 self-hosted WebP storefront images + `manifest.json` + `CREDITS.md`. |
-| `public/fonts/` | Self-hosted Instrument Sans and Newsreader WOFF2 subsets (see `README.md` there). |
-| `openapi/zipgrip.openapi.json` | Checked-in OpenAPI contract generated from the running API. |
-| `scripts/` | Media build pipeline (`build-local-assets.mjs`) and media/OCR verification (`verify-media-ocr.mjs`). |
-| `tests/e2e/` | Playwright + axe-core end-to-end tests at mobile, tablet and desktop viewports. |
+| `public/fonts/` | Self-hosted Instrument Sans and Newsreader WOFF2 subsets. |
+| `tests/api/server.test.ts` | 23 Node `node:test` HTTP integration tests that boot real server processes. |
+| `tests/e2e/storefront.spec.ts` | 13 Playwright + axe-core end-to-end tests (responsive, checkout, auth, admin, a11y). |
+| `scripts/verify-media-ocr.mjs` | Media integrity + live decoding + brand OCR verification. |
+| `scripts/build-local-assets.mjs` | Reproducible WebP media pipeline (fetch/crop/compose, manifest + credits). |
+| `backend/` | Legacy .NET 9 API + its `xUnit` integration tests (`backend/ZipGrip.Api.Tests`). |
+| `openapi/zipgrip.openapi.json` | Checked-in OpenAPI contract from the legacy API (used by `codegen:api`). |
 
 ## Prerequisites
 
 - **Node.js 20.19+ or 22+** and npm (developed on Node 22).
-- **.NET 9 SDK** (`dotnet --version` → `9.x`).
-- Playwright Chromium for E2E/visual checks: `npx playwright install chromium`.
-- Tesseract language data for `npm run test:media` is fetched by `tesseract.js` on first run (or cached
-  locally as `eng.traineddata`).
+- Playwright Chromium for E2E/media checks: `npx playwright install chromium`.
+- Tesseract language data for `npm run test:media` is fetched by `tesseract.js` on first run.
+- **.NET 9 SDK** only if you want to run the legacy backend (`npm run dev:api`, `npm run test:api:dotnet`).
 
 ## Run locally
 
-### 1. Start the API (port 5000)
-
-```powershell
-dotnet run --project backend/ZipGrip.Api/ZipGrip.Api.csproj --launch-profile http
-```
-
-The launch profile runs **Development** on `http://localhost:5000`, creates/seeds
-`backend/ZipGrip.Api/zipgrip.db` on first start, and exposes:
-
-- `GET /health/live`, `GET /health/ready`
-- `GET /openapi/v1.json` (OpenAPI document; also exported to `openapi/zipgrip.openapi.json`)
-- `/api/v1/tenants`, `/api/v1/tenants/{tenantId}/config`
-- `/api/v1/products`, `/api/v1/products/{id}`, `/api/v1/bundles`
-- `/api/v1/cart` (`GET`/`PUT`/`DELETE`, keyed by `X-Cart-Id`)
-- `/api/v1/orders` (`POST`), `/api/v1/orders/{orderNumber}`
-- `/api/v1/auth/{register,login,refresh,logout}` and `GET /api/v1/auth/me`
-
-The API listens on all local interfaces (`localhost:5000`). Vite proxies `/api` from port 3000 to
-`http://127.0.0.1:5000`.
-
-### 2. Start the storefront (port 3000)
-
 ```powershell
 npm install
+npx playwright install chromium
 npm run dev
 ```
 
-Open <http://localhost:3000>. The SPA calls the real API through the Vite `/api` proxy — there are
-no mock data fallbacks.
+Open <http://localhost:3000>. `npm run dev` starts `server.ts` in development mode: Vite middleware
+serves the SPA on port 3000 and the real API is mounted on the **same origin** under `/api/v1` (no
+proxy or second server needed). If port 3000 is busy, set `PORT` or stop the other process.
 
-### 3. Production-like preview
+- Both tenants are seeded automatically: `zipgrip-dhaka` (default; 21 products, bundles enabled,
+  delivery 80/130) and `zipgrip-chattogram` (products 101-121, bundles disabled, delivery 90/140).
+- The demo customer **`amina@zipgrip.com` / `StrongPass123!`** is seeded outside production by default
+  (Atelier Gold, 2,450 points, seeded orders for quick reorder). In production mode the demo user is
+  only seeded when `DEMO_USER_PASSWORD` (>= 8 chars) is set.
+- First-run admin claim is open in development: go to `/admin` and claim the administrator role. The
+  same account then gets the full console (overview, storefront orders, catalog, users & roles).
+
+Optional configuration: copy `.env.example` to `.env` and adjust. `server.ts` loads `.env`
+automatically at startup; real process environment variables take precedence.
+
+### Production-like run
 
 ```powershell
 npm run build
-npm run preview
+$env:JWT_SIGNING_KEY = "replace-with-at-least-32-random-characters"
+$env:DEMO_USER_PASSWORD = "StrongPass123!"   # optional: seed the demo customer in prod
+npm start                                    # alias: npm run preview
 ```
 
-`npm run preview` serves the built `dist/` on `http://localhost:3000` and keeps the same `/api` proxy,
-so the API on port 5000 must still be running.
+`npm run build` runs `tsc --noEmit && vite build` (outputs `dist/`). `npm start` / `npm run preview`
+run `tsx server.ts --prod`, which serves `dist/` with production cache headers, CSP and real 404s for
+missing assets/API routes. If `JWT_SIGNING_KEY` is missing or shorter than 32 characters in production,
+the server logs a security warning and falls back to an ephemeral key (sessions reset on restart and do
+not work across replicas).
 
-### Demo account
+### Environment variables
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `PORT` / `HOST` | `3000` / `127.0.0.1` | Unified server bind address. Use `HOST=0.0.0.0` only inside containers. |
+| `TRUST_PROXY` | `0` | Set to `1` behind a reverse proxy that sets `X-Forwarded-*`; direct clients cannot spoof their IP for rate limits unless enabled. |
+| `DATA_FILE` | unset (in-memory) | Optional JSON snapshot path persisted across restarts (debounced writes + flush on shutdown). |
+| `JWT_SIGNING_KEY` | ephemeral | HMAC key for 15-minute access tokens; set >= 32 chars in production. Refresh tokens are 7-day opaque values stored hashed. |
+| `DEMO_USER_PASSWORD` | `StrongPass123!` (non-prod only) | Seed the `amina@zipgrip.com` demo account with this password. Unset in production disables the demo user. |
+| `ADMIN_EMAIL` / `ADMIN_PASSWORD` | unset | Seed/override an administrator account at startup (recommended for production). |
+| `ADMIN_BOOTSTRAP_TOKEN` | unset | When >= 16 chars in production, allows a one-time `POST /api/v1/admin/bootstrap` claim guarded by this token (timing-safe check). |
+| `ALLOW_ADMIN_BOOTSTRAP` | `false` | Set `true` to allow the one-time admin claim in production without a token (local demos/tests only). |
+| `GEMINI_API_KEY` | unset | Enables live Gemini answers in the Concierge. Without it the chat endpoint returns a grounded 503 `ragFallback` payload rendered by the UI. |
+| `APP_URL` | derived from request | Public origin used to build OAuth callback URLs. |
+| `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET`, `FACEBOOK_APP_ID` / `FACEBOOK_APP_SECRET`, `GITHUB_CLIENT_ID` / `GITHUB_CLIENT_SECRET` | unset | Social sign-in; without credentials each provider shows as "not configured". |
+| `VITE_API_BASE_URL` | `""` (same origin) | Build-time only; set when the API is hosted on a different origin. |
+
+### Demo account and tenants
 
 | Tenant | Email | Password | Notes |
 | --- | --- | --- | --- |
-| `zipgrip-dhaka` (default) | `amina@zipgrip.com` | `StrongPass123!` | Bundles capability enabled; seeded orders/cart supported. |
-| `zipgrip-chattogram` | register a new account from the sign-in dialog | — | Bundles capability disabled in tenant config; the API omits `/bundles` for this tenant. |
+| `zipgrip-dhaka` (default) | `amina@zipgrip.com` | `StrongPass123!` | Bundles enabled; 21 products; seeded orders/tracking samples. |
+| `zipgrip-chattogram` | register a new account from `/register` | - | Bundles disabled in tenant config; products 101-121. |
 
-The tenant switcher lives in the header (desktop) so you can compare theming via CSS custom properties
-and feature flags between the two tenants.
+The region switcher sits in the announcement bar on desktop/laptop (`lg+`) and in the navigation drawer
+on tablet/mobile. Changing regions re-themes CSS variables, reloads tenant config and switches to a
+separate per-tenant bag (`zipgrip_bag_v2:{tenantId}`); query results are isolated by `X-Tenant-Id`.
 
-## Configuration
+## Features at a glance
 
-Copy `.env.example` to `.env` if you need overrides. Defaults work out of the box for local dev.
+- **Catalog & search:** 21 products per tenant with category pages, subcategory chips, material/finish/
+  price filters, sorting, live facet counts and scoped search (`?q=`), all served from the API.
+- **Bundles:** API-driven; `zipgrip-dhaka` has three curated sets, `zipgrip-chattogram` omits the section.
+- **Bag & wishlist:** persisted per tenant; the bag reconciles with `GET/PUT/DELETE /api/v1/cart`
+  using `X-Cart-Id` and merges guest bags into a user cart on sign-in (`POST /api/v1/cart/merge`).
+- **Checkout:** server re-prices lines, applies promo codes (`WELCOME10`, `SAVE250`, `ZIPGRIP15`,
+  `FREESHIP`, `GIFT200`), delivery zones and gift wrap (signature ribbon + personalised card preview),
+  creates the order, clears the cart, and exposes order tracking with a timeline.
+- **Accounts:** `/login`, `/register`, `/forgot-password`, `/account` dashboard; access tokens stay in
+  memory, a non-sensitive profile (`zipgrip_auth_session`) lives in localStorage, and the HttpOnly
+  `zipgrip_refresh` cookie (`SameSite=Lax`, path `/api/v1/auth`) is exchanged for a fresh token on reload.
+- **Loyalty & reviews:** 1 point per BDT 1 (x1.5 Atelier Gold at 1,000+ points, x2 Maison Prive at
+  4,000+); verified-purchase reviews earn a one-time +50 bonus. Verified reviews also drive price-drop
+  and restock alerts.
+- **Concierge:** side-panel chat + "Product Guides & Availability" knowledge tab backed by the API.
+  With `GEMINI_API_KEY` it answers with RAG grounding; without it, it returns a grounded fallback
+  payload (matching products, highlights, excerpt) and the UI shows the configuration notice.
+- **Admin console (`/admin`):** overview metrics, storefront orders + status changes, atomic catalog
+  patching (price/tag/availability with validation), users & roles with permission matrix and
+  last-admin protection, barcode/audit helpers. RBAC is enforced server-side on every endpoint.
+- **Accessibility:** skip link, semantic landmarks, visible focus rings, 44px mobile targets,
+  accessible names that include visible labels, WCAG AA contrast; axe audits run in E2E at mobile,
+  tablet and desktop widths.
 
-| Frontend (`VITE_*`) | Default | Meaning |
-| --- | --- | --- |
-| `VITE_API_PROXY_TARGET` | `http://127.0.0.1:5000` | Where Vite dev/preview proxies `/api`. |
-| `VITE_API_BASE_URL` | `""` (same origin) | Only set when calling an API on another origin allowed by CORS. |
+## API overview
 
-| Backend key | Default | Meaning |
-| --- | --- | --- |
-| `ConnectionStrings:Default` | `Data Source=zipgrip.db` | SQLite database file. |
-| `Jwt:SigningKey` | dev-only key in `appsettings.Development.json` | Required ≥ 32 bytes; always override in production (e.g. `Jwt__SigningKey`). |
-| `Jwt:AccessTokenMinutes` / `Jwt:RefreshTokenDays` | `15` / `7` | Token lifetimes. |
-| `Jwt:AlwaysSecureCookies` | `true` (production) / `false` (dev) | `Secure` + `HttpOnly` + `SameSite=Strict` refresh cookie; dev uses HTTP. |
-| `Redis:ConnectionString` | empty | When set, registers Redis as the HybridCache L2 distributed cache. |
-| `Cors:AllowedOrigins` | `http://localhost:3000`, `https://localhost:3000` | Strict allow-list with credentials. |
-| `RateLimiting:*` | prod `20/10/120` per minute; dev `600/200/3000` | Auth / checkout / cart fixed-window limits per client IP. |
-| `Security:UseHttpsRedirection` | `false` (dev) | Enable HTTPS redirection when TLS is terminated in front of the API. |
+All API routes are under `/api/v1` (plus two health probes). Tenant-scoped routes read `X-Tenant-Id`
+(default `zipgrip-dhaka`, validated against `/^[A-Za-z0-9_-]{1,64}$/`).
+
+- `GET /health/live`, `GET /health/ready`
+- `GET /api/v1/tenants`, `GET /api/v1/tenants/:tenantId/config`
+- `GET /api/v1/products`, `GET /api/v1/products/:id`, `GET|POST /api/v1/products/:id/reviews`
+- `GET /api/v1/bundles`
+- `GET|PUT|DELETE /api/v1/cart`, `POST /api/v1/cart/merge`
+- `GET /api/v1/coupons`, `POST /api/v1/coupons/validate`
+- `POST /api/v1/orders`, `GET /api/v1/orders`, `GET /api/v1/orders/:orderNumber`
+- `POST /api/v1/auth/register`, `POST /api/v1/auth/login`, `POST /api/v1/auth/refresh`,
+  `POST /api/v1/auth/logout`, `GET /api/v1/auth/me`, `GET /api/v1/auth/loyalty`,
+  `POST /api/v1/auth/forgot-password`, `GET /api/v1/auth/oauth/providers`, OAuth callbacks
+  (`/auth/callback`), plus `/api/v1/price-alerts`, `/api/v1/circle/subscribe`,
+  `/api/v1/concierge/knowledge`, `/api/v1/concierge/chat`
+- Admin: `/api/v1/admin/bootstrap-status`, `POST /api/v1/admin/bootstrap`, `/api/v1/admin/overview`,
+  `/api/v1/admin/orders`, `/api/v1/admin/users`, product PATCH and order/user mutations (RBAC-gated)
+
+Error responses use `application/problem+json`. Rate limits per client IP (fixed one-minute window,
+swept and capped): sensitive auth (`register`/`login`/`forgot-password`/`bootstrap`) 30, auth reads/
+refresh 600, checkout/coupons/orders 200, cart 3000, review writes 20, review reads 1200, circle 30,
+concierge 120. `429` responses include `Retry-After`.
+
+### Security and hardening notes
+
+- **Production headers:** `Content-Security-Policy` (`default-src 'self'`, `base-uri 'self'`,
+  `object-src 'none'`, `frame-ancestors 'self'`, `form-action 'self'`, `connect-src 'self'`,
+  self-hosted images/fonts/media, `script-src 'self'` plus the pinned SHA-256 hash of the single inline
+  theme-bootstrap script in `index.html`, and `style-src 'self' 'unsafe-inline'` for runtime positioning
+  styles set by Radix/scroll-lock primitives), `X-Content-Type-Options: nosniff`,
+  `Referrer-Policy: strict-origin-when-cross-origin`, `X-Frame-Options: SAMEORIGIN`,
+  `Permissions-Policy` (camera/geolocation off, microphone self), `Cross-Origin-Opener-Policy`. If the
+  inline theme script in `index.html` changes, recompute the script hash in `server.ts`.
+- **Compression:** `compression` middleware gzips/deflates text responses over 1 KB (HTML, JS, CSS,
+  JSON, SVG) and sets `Vary: Accept-Encoding`; pre-compressed WebP/JPEG images are skipped.
+- **Caching:** hashed `/assets/*` are immutable for a year; images/fonts under `/assets` and `/fonts`
+  cache for 7 days; `index.html` requires revalidation; API responses use `no-store`/`no-cache`.
+- **Input handling:** JSON body limit 256 KB (oversized -> `413`), malformed JSON -> `400`, no stack
+  traces on `500`, control characters stripped from admin product patches, atomic PATCH validation.
+- **Auth tokens:** JWT header/claims are validated (alg `HS256`, typ, exp, sub, role, tenant),
+  passwords use `scrypt` with timing-safe comparisons, refresh tokens are opaque, hashed at rest and
+  rotated on refresh; refresh cookies are `HttpOnly` and `SameSite=Lax` (not sent cross-site).
+- **Admin bootstrap in production:** disabled by default (`/admin` shows "Administrator setup is
+  disabled"). Set `ADMIN_EMAIL`/`ADMIN_PASSWORD` at startup (closes bootstrap), or provide
+  `ADMIN_BOOTSTRAP_TOKEN` (>= 16 chars) to allow a token-guarded one-time claim. Development keeps
+  open local bootstrap for convenience.
+- **Persistence:** without `DATA_FILE` all state is in memory and resets on restart. With `DATA_FILE`,
+  state is loaded before seeding (persisted users/orders are not overwritten by demo seeds), saved
+  debounced (250 ms) with a 30 s safety-net interval and flushed on shutdown. Treat the file as
+  sensitive (it contains password hashes and order data).
 
 ## Tests and verification
 
@@ -110,12 +189,18 @@ Run from the repository root.
 
 | Command | What it verifies | Prerequisites |
 | --- | --- | --- |
-| `npm run typecheck` | `tsc --noEmit` with strict, `noUncheckedIndexedAccess`, unused-symbol checks. | — |
-| `npm run test:api` | 20 backend integration tests (tenant isolation, catalog, bundles flag, cart, orders, auth cookies/rotation, validation, health, headers, rate limiting). | .NET 9 SDK; no running API required. |
-| `npm run test:e2e` | Builds the SPA then runs 9 Playwright tests: real API rendering, no horizontal overflow and decoded images at `375×812`, `768×1024`, `1280×720`, catalog filters/search, bag persistence, checkout with server-side pricing, auth login/refresh/sign-out/register, and axe WCAG 2.x AA scans of catalog, bag drawer, auth dialog and mobile menu. | Chromium installed. Playwright starts the API and preview server if ports 5000/3000 are free (or reuses running ones). |
-| `npm run build && npm run test:media` | Media pipeline integrity: 34 RIFF/WEBP assets decode, manifest and credits complete, referenced `/assets/...` paths resolve, all assets serve `200 image/webp` from a dedicated preview on port `4179`, every `<img>` on home/catalog/product decodes, and OCR confirms the `ZIPGRIP.DELIVERY` lockup while flagging typos/third-party trademarks. | Built `dist/`; the script auto-starts the API if port 5000 is free. Passing `--bypass-lock` lets it run even when a preview server is active on port 3000. |
-| `npm run test:lhci` | Lighthouse CI (desktop preset) on `/` and `/shop` asserting accessibility ≥ 0.95, best-practices, LCP ≤ 2.5 s, CLS ≤ 0.1, byte weight and zero console errors. | API on 5000 and `npm run preview` on 3000 running. |
-| `npm run codegen:api` | Regenerates `src/lib/api/schema.d.ts` from `openapi/zipgrip.openapi.json`. | — |
+| `npm run typecheck` | `tsc --noEmit` (strict, `noUncheckedIndexedAccess`, unused-symbol checks). | - |
+| `npm run test:api` | **23** backend integration tests that boot real `server.ts` processes on ephemeral ports: health/tenants, tenant isolation + header validation, SPA headers/cache/404s, malformed JSON/oversized/cross-origin requests, proxy spoofing, JWT tampering, auth login/refresh rotation/logout/register, guest cart CRUD + merge + order lifecycle, review verification + one-time bonus, loyalty tier multipliers, price/restock alerts, newsletter/concierge fallback/search, admin bootstrap token, RBAC, atomic product PATCH, fulfillment, role changes/last-admin, `DATA_FILE` persistence across restart, production defaults (no demo seed/no open bootstrap), env-seeded admin, development mode, and auth rate limiting/proxy trust. | None; no running server needed (~20 s). |
+| `npm run test:e2e` | Builds the SPA, starts the production server (`npm run preview`) on `127.0.0.1:3000` with test env (`JWT_SIGNING_KEY`, `DEMO_USER_PASSWORD=StrongPass123!`, `ALLOW_ADMIN_BOOTSTRAP=true`), then runs **13** Playwright tests: 3 viewport sweeps (`375x812`, `768x1024`, `1280x720`) for hero/CTA, skip link, overflow, decoded WebP media, catalog/product pages and home axe audit; real API catalog + bundles + tenant switching + per-tenant bags; catalog filters/search; bag persistence across reload; checkout validation, promo, gift wrap, server pricing, bag clear; auth validation/login/refresh cookie/profile VIP/sign-out/register; wishlist; order tracking; concierge fallback + knowledge tab; admin first-run claim + tabs; axe WCAG 2 A/AA audits of catalog, cart drawer, checkout, auth page and mobile menu. | Chromium installed. Port 3000 free (or it reuses an existing server when not `CI`). |
+| `npm run build && npm run test:media` | Media integrity: 34 RIFF/WEBP assets decode (sharp agrees), manifest/credits present, referenced `/assets/...` paths resolve, seeded slugs have product images, all manifest assets serve `200 image/webp` from the unified production server on port `4179` (isolated throwaway env), every `<img>` on home/catalog/product decodes, and OCR confirms the `ZIPGRIP.DELIVERY` header lockup while flagging typos/third-party trademarks. | Built `dist/`; port 4179 free. |
+| `npm run test:lhci` | Lighthouse CI (desktop preset) on `/` and `/shop`; asserts accessibility >= 0.95, best-practices, LCP <= 2.5 s, CLS <= 0.1, byte weight budget and zero console errors. | Production server already running on `http://127.0.0.1:3000` (e.g. `HOST=127.0.0.1 PORT=3000 JWT_SIGNING_KEY=<32+ chars> npm run preview`). |
+| `npm run test:api:dotnet` | Legacy .NET 9 integration tests (`backend/ZipGrip.Api.Tests`, `WebApplicationFactory` + throwaway SQLite). | .NET 9 SDK. |
+| `npm run codegen:api` | Regenerates `src/lib/api/schema.d.ts` from `openapi/zipgrip.openapi.json`. | - |
+
+Notes for E2E: a fresh Playwright-managed server is used when port 3000 is free. If you leave a manual
+production server running on 3000, E2E reuses it and its mutated state (e.g. admin already claimed,
+demo login mutations); restart it after rebuilding. Playwright kills the server it starts when the run
+ends.
 
 ### Rebuilding media
 
@@ -131,7 +216,7 @@ node scripts/build-local-assets.mjs cocoa      # rebuild matching outputs only
 The script downloads curated Unsplash and openly licensed Wikimedia Commons/Flickr/StockSnap/Rawpixel
 sources into git-ignored `public/assets/raw/`, crops/resizes with `sharp`, composites deterministic
 triptychs, and rewrites `public/assets/manifest.json` and `public/assets/CREDITS.md`.
-**Attribution and license notes for every photo are in [`public/assets/CREDITS.md`](public/assets/CREDITS.md)** —
+**Attribution and license notes for every photo are in [`public/assets/CREDITS.md`](public/assets/CREDITS.md)** -
 CC0/public-domain images need no attribution, CC BY / CC BY-SA images carry attribution and share-alike
 terms on the adapted files, and Unsplash photos are credited for provenance.
 
@@ -143,64 +228,79 @@ terms on the adapted files, and Unsplash photos are credited for provenance.
   `[data-tenant]`; Tailwind theme colors map to those variables so tenant switching re-themes the UI
   without a reload.
 - **Typography & motion:** Instrument Sans for UI, Newsreader for editorial headings, both self-hosted
-  and preloaded; `@lucasmarkes/hairline` draws the interactive underline near the primary hero heading
-  (`Hub`). Reduced-motion preferences disable transitions/animations.
+  from `public/fonts` and preloaded; `@lucasmarkes/hairline` draws the interactive underline near the
+  primary hero heading. Reduced-motion preferences disable transitions/animations.
 - **Accessibility:** semantic landmarks, skip link, visible `focus-visible` rings, 44px touch targets
   on mobile, accessible names that include visible labels, WCAG AA contrast, axe checks in E2E.
 - **Auth security:** access tokens live in memory only. A non-sensitive profile (`zipgrip_auth_session`)
   in localStorage lets the app attempt a silent cookie refresh on load/tenant change. Concurrent
-  refreshes are coalesced per tenant so React StrictMode double-effects cannot race refresh-token
-  rotation. `401` clears the session; network failures keep the local profile for retry.
-- **Cart:** per-tenant `zipgrip_bag_v2:{tenantId}` and `X-Cart-Id` persisted in localStorage, with
+  refreshes are coalesced per tenant. `401` clears the session; network failures keep the local
+  profile for retry.
+- **Cart:** per-tenant `zipgrip_bag_v2:{tenantId}` plus `X-Cart-Id` persisted in localStorage, with
   optimistic updates serialized through a request queue and reconciled with `GET /api/v1/cart`.
-  Checkout posts to `/api/v1/orders`; the server re-prices lines, applies delivery fees, and clears the
-  cart.
-- **Offline/perf hygiene:** TanStack Query caching (30 s stale time, no focus refetch, client errors not
-  retried), lazy-loaded images with width/height set, self-hosted fonts preloaded, eager route modules
-  to avoid loading-fallback layout shifts. No third-party runtime requests remain on the storefront.
+  Checkout posts to `/api/v1/orders`; the server re-prices lines, applies promo/delivery/gift wrap, and
+  clears the cart.
+- **Offline/perf hygiene:** TanStack Query caching (no focus refetch, client errors not retried),
+  lazy-loaded images with width/height set, self-hosted fonts preloaded, eager route modules to avoid
+  loading-fallback layout shifts. No third-party runtime requests remain on the storefront.
 
-### Backend
+### Unified server (`server.ts`)
 
-- **Vertical slices:** each feature owns endpoints, DTOs, validators and handlers; `IEndpoint`
-  implementations are discovered and mapped at startup.
-- **Multi-tenancy:** `X-Tenant-Id` is resolved by middleware into a scoped `ITenantContext`; EF Core
-  global query filters scope every catalog/cart/order query to the tenant. Capability flags such as
-  `bundles_enabled` are returned in tenant config and gate bundle exposure (Chattogram returns no
-  bundles).
-- **Performance:** `AsNoTracking()` read queries, indexes on tenant/category/slug/email/cart keys,
-  Brotli + Gzip response compression (JSON/problem+json included), 60 s output cache for public catalog
-  reads varying by `X-Tenant-Id` and query string, `HybridCache` with an optional Redis L2, and
-  `AddDbContextCheck` readiness probes.
-- **API quality:** `TypedResults`, RFC 7807 / 9457 `application/problem+json` for validation, auth,
-  rate-limit (`429` + `Retry-After`) and unhandled errors, FluentValidation request validators, and
-  generated OpenAPI with a bearer security scheme. The typed frontend client is generated from the
-  checked-in OpenAPI document.
-- **Security headers (all responses):** `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`,
-  `Referrer-Policy: strict-origin-when-cross-origin`,
-  `Permissions-Policy: camera=(), microphone=(), geolocation=(), payment=()`,
-  `Cross-Origin-Opener-Policy: same-origin`,
-  `Content-Security-Policy: default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'`,
-  and `Strict-Transport-Security: max-age=31536000; includeSubDomains`.
-- **Rate limiting:** fixed-window per-IP policies for `auth`, `checkout` and `cart` with configurable
-  dev/production limits and structured `429` problem responses.
+- **Single origin:** development uses Vite in middleware mode; production serves `dist/` with immutable
+  hashed asset caching, cache-busted `index.html`, and SPA fallback only for navigation requests.
+- **Multi-tenancy:** `X-Tenant-Id` resolves tenant config, products, bundles, carts and orders; every
+  tenant-scoped response is filtered at the data layer in memory.
+- **Validation & errors:** consistent RFC 7807-style `application/problem+json` responses; malformed
+  JSON returns `400`, payloads over 256 KB return `413`, unexpected errors return a generic `500`.
+- **Rate limiting:** in-memory fixed-window limiters with periodic sweep and max-entry cap to avoid
+  unbounded growth; client IP is taken from the socket unless `TRUST_PROXY` is configured.
+- **Performance:** in-memory maps for O(1) lookups, ETag/Last-Modified through Express static, and
+  on-the-fly gzip/deflate compression for text responses over 1 KB (a CDN/reverse proxy can still
+  add Brotli at the edge).
 
 ### Performance snapshot (Lighthouse CI, desktop preset)
 
-Measured against the production preview (`vite preview` + real API):
+Measured against the unified production server (`npm run preview`) on `http://127.0.0.1:3000`:
 
 | URL | Performance | Accessibility | Best practices | LCP | CLS | Transfer |
 | --- | --- | --- | --- | --- | --- | --- |
-| `/` | 0.99 | 1.00 | 1.00 | 0.9 s | 0 | ~1.15 MB |
-| `/shop` | 1.00 | 1.00 | 1.00 | 0.7 s | 0 | ~1.13 MB |
+| `/` | 0.99 | 1.00 | 0.96 | 0.9 s | 0 | 1,318 KiB |
+| `/shop` | 1.00 | 1.00 | 0.96 | 0.7 s | 0 | 1,272 KiB |
+
+Best practices is 0.96 on both pages because Lighthouse's `inspector-issues` audit reports the
+`style-src 'unsafe-inline'` directive; scripts remain locked to `'self'` plus the pinned hash and all
+LHCI assertions pass with zero console errors.
+
+## Legacy .NET backend
+
+The original API lives in `backend/ZipGrip.Api` with tests in `backend/ZipGrip.Api.Tests`:
+
+```powershell
+npm run dev:api          # dotnet run --project backend/ZipGrip.Api/ZipGrip.Api.csproj --launch-profile http
+npm run test:api:dotnet  # dotnet test backend/ZipGrip.sln --nologo
+```
+
+It listens on `http://localhost:5000` and uses SQLite (`backend/ZipGrip.Api/zipgrip.db`). The SPA does
+not depend on it; point `VITE_API_BASE_URL` at it only if you explicitly want to run the frontend
+against the legacy API.
 
 ## Troubleshooting
 
-- **Port 3000 already in use:** Vite runs with `strictPort`; stop the other process
-  (`Get-NetTCPConnection -LocalPort 3000 -State Listen`) before starting preview or E2E.
-- **E2E picks up an old dev server:** Playwright reuses an existing server on port 3000 when not in
-  CI. Make sure the server on 3000 is serving the latest `npm run build` output before debugging auth
-  or a11y results.
-- **Backend startup fails on JWT key:** Development uses a dev-only signing key from
-  `appsettings.Development.json`. In other environments set `Jwt__SigningKey` (≥ 32 bytes).
-- **Rate limits during manual testing:** raise `RateLimiting__AuthPermitLimit` etc. or run with the
-  `http` launch profile (Development limits are much higher).
+- **Port 3000 already in use:** stop the other process (`Get-NetTCPConnection -LocalPort 3000 -State
+  Listen`) or set `PORT=3001` (and update the URLs you use/test accordingly).
+- **Admin console shows "Sign in required":** another admin already claimed this server. Sign in with
+  that admin account, use `ADMIN_EMAIL`/`ADMIN_PASSWORD` on a fresh server, or delete `DATA_FILE` to
+  reset local in-memory/snapshot state.
+- **Admin claim returns 403 in production:** production requires `ADMIN_EMAIL`/`ADMIN_PASSWORD`,
+  `ADMIN_BOOTSTRAP_TOKEN` (>= 16 chars) or `ALLOW_ADMIN_BOOTSTRAP=true` before the one-time claim.
+- **Sessions drop on restart:** set `JWT_SIGNING_KEY` (>= 32 chars). Without it production uses an
+  ephemeral key; also set `DATA_FILE` if you need accounts/orders to survive restarts.
+- **Concierge says live AI is unavailable:** set `GEMINI_API_KEY`; without it the panel intentionally
+  shows matching products/guides from the grounded fallback and logs a 503 for the chat request.
+- **OAuth buttons say "not configured":** set the provider client ID/secret pairs and `APP_URL`; the
+  check is independent per provider.
+- **Rate limits during manual testing:** sensitive auth endpoints allow 30 attempts per minute per IP
+  (including even when `X-Forwarded-For` is rotated unless `TRUST_PROXY=1`); restart the server to
+  clear in-memory limiter state.
+- **E2E reused an old server:** Playwright reuses an existing server on port 3000 when not `CI`. Make
+  sure it is serving the latest `npm run build` output, or stop it so Playwright starts a fresh one.

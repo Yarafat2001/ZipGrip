@@ -21,9 +21,10 @@ const API_BASE_URL = ((import.meta.env.VITE_API_BASE_URL as string | undefined)?
 );
 
 /**
- * Same-origin client: Vite proxies /api to the ASP.NET Core backend in dev and preview.
- * Set VITE_API_BASE_URL only when the API is hosted on a different origin with CORS enabled.
- * Refresh cookies are HttpOnly, so every call must include credentials.
+ * Same-origin client: the Express server (`server.ts`) hosts both the SPA and `/api` in
+ * development and production, so requests go to the current origin. Refresh cookies are
+ * HttpOnly, so every call includes credentials. Set VITE_API_BASE_URL only when the API is
+ * hosted on a different origin (the server does not enable cross-origin CORS by default).
  */
 export const api = createClient<paths>({
   baseUrl: API_BASE_URL,

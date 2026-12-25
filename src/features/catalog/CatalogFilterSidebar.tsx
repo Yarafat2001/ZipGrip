@@ -162,7 +162,7 @@ export function CatalogFilterSidebar({
         defaultOpen
         activeCount={filters.materials.length}
       >
-        <ul className="space-y-2" role="group" aria-label="Filter by artisan material">
+        <ul className="space-y-2" aria-label="Filter by artisan material">
           {ARTISAN_MATERIALS.map((mat) => {
             const checked = filters.materials.includes(mat.id);
             const count = facetCounts.materials[mat.id] ?? 0;

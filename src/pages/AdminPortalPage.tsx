@@ -63,6 +63,7 @@ export function AdminPortalPage() {
   const [setupName, setSetupName] = useState("");
   const [setupEmail, setSetupEmail] = useState("");
   const [setupPassword, setSetupPassword] = useState("");
+  const [setupToken, setSetupToken] = useState("");
   const [setupError, setSetupError] = useState("");
   const [setupBusy, setSetupBusy] = useState(false);
 
@@ -194,9 +195,13 @@ export function AdminPortalPage() {
         fullName: setupName.trim(),
         email: setupEmail.trim(),
         password: setupPassword,
+        ...(bootstrapQuery.data?.bootstrapTokenRequired
+          ? { bootstrapToken: setupToken.trim() }
+          : {}),
       });
       setSession(session);
       setSetupPassword("");
+      setSetupToken("");
       await queryClient.invalidateQueries({ queryKey: ["admin-bootstrap-status", tenantId] });
       showToast("Administrator account initialized");
     } catch (err) {
@@ -264,7 +269,10 @@ export function AdminPortalPage() {
       </header>
 
       {/* First-run administrator claim form when no admin exists */}
-      {bootstrapQuery.data && !bootstrapQuery.data.adminConfigured && !bootstrapQuery.data.envOverride && (
+      {bootstrapQuery.data &&
+        !bootstrapQuery.data.adminConfigured &&
+        !bootstrapQuery.data.envOverride &&
+        bootstrapQuery.data.bootstrapAllowed !== false && (
         <section
           data-testid="admin-bootstrap-form"
           className="mx-auto mt-8 max-w-lg rounded-2xl border border-[#c9ad63]/65 bg-surface p-6 shadow-[0_14px_40px_rgba(14,24,40,0.08)] sm:p-8"
@@ -324,6 +332,22 @@ export function AdminPortalPage() {
                 minLength={8}
               />
             </div>
+            {bootstrapQuery.data?.bootstrapTokenRequired && (
+              <div>
+                <label htmlFor="admin-setup-token" className="mb-1.5 block font-sans text-xs font-semibold text-ink">
+                  Setup token
+                </label>
+                <Input
+                  id="admin-setup-token"
+                  type="password"
+                  value={setupToken}
+                  onChange={(e) => setSetupToken(e.target.value)}
+                  placeholder="ADMIN_BOOTSTRAP_TOKEN from server configuration"
+                  autoComplete="off"
+                  required
+                />
+              </div>
+            )}
 
             {setupError && (
               <p role="alert" className="rounded-lg border border-danger/30 bg-danger-bg px-3 py-2 text-xs text-danger">
@@ -337,6 +361,30 @@ export function AdminPortalPage() {
           </form>
         </section>
       )}
+
+      {/* First-run setup disabled in production without a bootstrap token */}
+      {bootstrapQuery.data &&
+        !bootstrapQuery.data.adminConfigured &&
+        !bootstrapQuery.data.envOverride &&
+        bootstrapQuery.data.bootstrapAllowed === false && (
+          <section
+            data-testid="admin-bootstrap-disabled"
+            className="mx-auto mt-8 max-w-lg rounded-2xl border border-line bg-surface p-6 text-center sm:p-8"
+          >
+            <Lock className="mx-auto h-8 w-8 text-navy" strokeWidth={1.6} aria-hidden="true" />
+            <h2 className="mt-3 font-sans text-lg font-semibold text-navy-deep">
+              Administrator setup is disabled
+            </h2>
+            <p className="mt-2 font-sans text-sm leading-relaxed text-secondary">
+              This server is running in production without an administrator account. Set{" "}
+              <code className="rounded bg-cream px-1.5 py-0.5 text-xs">ADMIN_EMAIL</code> and{" "}
+              <code className="rounded bg-cream px-1.5 py-0.5 text-xs">ADMIN_PASSWORD</code>{" "}
+              (or{" "}
+              <code className="rounded bg-cream px-1.5 py-0.5 text-xs">ADMIN_BOOTSTRAP_TOKEN</code>
+              ) and restart the server to enable access.
+            </p>
+          </section>
+        )}
 
       {/* Signed out state when admin already configured */}
       {!user && bootstrapQuery.data?.adminConfigured && (

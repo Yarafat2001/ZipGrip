@@ -24,6 +24,8 @@ export interface RoleDefinitionDto {
 export interface BootstrapStatusDto {
   adminConfigured: boolean;
   envOverride: boolean;
+  bootstrapAllowed?: boolean;
+  bootstrapTokenRequired?: boolean;
   roles: RoleDefinitionDto[];
 }
 
@@ -134,7 +136,7 @@ export async function fetchBootstrapStatus(tenantId: string): Promise<BootstrapS
 
 export async function claimInitialAdmin(
   tenantId: string,
-  payload: { fullName: string; email: string; password: string }
+  payload: { fullName: string; email: string; password: string; bootstrapToken?: string }
 ): Promise<BootstrapSessionResponse> {
   const res = await fetch(`${API_BASE_URL}/api/v1/admin/bootstrap`, {
     method: "POST",
