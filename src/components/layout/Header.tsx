@@ -592,7 +592,9 @@ export function Header() {
                 }}
               >
                 <Crown className="h-4 w-4" strokeWidth={1.6} aria-hidden="true" />
-                My VIP rewards ({user.fullName})
+                {user.role === "customer"
+                  ? `My VIP rewards (${user.fullName})`
+                  : `Staff workspace (${user.fullName})`}
               </Button>
             ) : (
               <div className="grid grid-cols-2 gap-2.5">

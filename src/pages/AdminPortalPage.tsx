@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent } from "react";
-import { Link } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ArrowLeft,
@@ -55,13 +55,44 @@ import { useCart } from "@/features/checkout/CartContext";
 
 type ConsoleTab = "overview" | "orders" | "catalog" | "zones" | "users";
 
+function isConsoleTab(value: string | null): value is ConsoleTab {
+  return (
+    value === "overview" ||
+    value === "orders" ||
+    value === "catalog" ||
+    value === "zones" ||
+    value === "users"
+  );
+}
+
 export function AdminPortalPage() {
   const { tenantId, tenant } = useTenant();
   const { user, getAccessToken, setSession, hasPermission } = useAuth();
   const { showToast } = useCart();
   const queryClient = useQueryClient();
+  const [searchParams, setSearchParams] = useSearchParams();
 
-  const [tab, setTab] = useState<ConsoleTab>("overview");
+  const initialTab = searchParams.get("tab");
+  const [tab, setTabState] = useState<ConsoleTab>(isConsoleTab(initialTab) ? initialTab : "overview");
+
+  const setTab = (next: ConsoleTab) => {
+    setTabState(next);
+    setSearchParams(
+      (prev) => {
+        const updated = new URLSearchParams(prev);
+        updated.set("tab", next);
+        return updated;
+      },
+      { replace: true }
+    );
+  };
+
+  useEffect(() => {
+    const param = searchParams.get("tab");
+    if (isConsoleTab(param) && param !== tab) {
+      setTabState(param);
+    }
+  }, [searchParams, tab]);
   const [setupName, setSetupName] = useState("");
   const [setupEmail, setSetupEmail] = useState("");
   const [setupPassword, setSetupPassword] = useState("");
