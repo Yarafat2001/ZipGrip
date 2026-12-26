@@ -1,3 +1,4 @@
+using System.ComponentModel.DataAnnotations.Schema;
 using System.Text.Json.Serialization;
 
 namespace ZipGrip.Api.Data;
@@ -30,6 +31,19 @@ public sealed class Product
     public string ImageUrl { get; set; } = string.Empty;
     public string Description { get; set; } = string.Empty;
     public bool InStock { get; set; } = true;
+    public int OnHandQty { get; set; } = 12;
+    public int ReservedQty { get; set; }
+    public int LowStockThreshold { get; set; } = 6;
+
+    [NotMapped]
+    public int AvailableQty => Math.Max(0, OnHandQty - ReservedQty);
+
+    [NotMapped]
+    public string StockStatus => AvailableQty <= 0
+        ? "out_of_stock"
+        : AvailableQty <= LowStockThreshold
+            ? "low_stock"
+            : "in_stock";
 
     public Tenant? Tenant { get; set; }
 }
@@ -63,10 +77,29 @@ public sealed class User
     public string Id { get; set; } = string.Empty;
     public string FullName { get; set; } = string.Empty;
     public string Email { get; set; } = string.Empty;
+    public string Role { get; set; } = "customer";
+    public string Status { get; set; } = "active";
+    public string CapabilityOverridesJson { get; set; } = "[]";
     public string PasswordHash { get; set; } = string.Empty;
     public DateTime CreatedAtUtc { get; set; }
 
     public List<RefreshToken> RefreshTokens { get; set; } = [];
+}
+
+public sealed class AuditLog
+{
+    public string Id { get; set; } = string.Empty;
+    public string TenantId { get; set; } = string.Empty;
+    public string ActorUserId { get; set; } = string.Empty;
+    public string ActorEmail { get; set; } = string.Empty;
+    public string ActorName { get; set; } = string.Empty;
+    public string Action { get; set; } = string.Empty;
+    public string TargetType { get; set; } = string.Empty;
+    public string TargetId { get; set; } = string.Empty;
+    public string TargetLabel { get; set; } = string.Empty;
+    public string Reason { get; set; } = string.Empty;
+    public string MetadataJson { get; set; } = "{}";
+    public DateTime CreatedAtUtc { get; set; }
 }
 
 public sealed class RefreshToken

@@ -570,10 +570,8 @@ test("Auth validates, logs in, refreshes after reload, signs out, and registers"
   await expect(page).toHaveURL(/\/$/);
   const profileButton = page.getByTestId("profile-open-btn");
   await expect(profileButton).toBeVisible();
-  await expect(profileButton).toHaveAttribute(
-    "aria-label",
-    "Open profile and VIP rewards for Amina Rahman"
-  );
+  await expect(profileButton).toContainText("Amina");
+  await expect(profileButton).toHaveAccessibleName(/Amina.*Amina Rahman/i);
 
   // The refresh cookie is HttpOnly/Lax and scoped to the auth endpoints; JS only sees the profile.
   const cookies = await page.context().cookies();
@@ -615,10 +613,7 @@ test("Auth validates, logs in, refreshes after reload, signs out, and registers"
   await page.reload({ waitUntil: "networkidle" });
   expect((await refresh).status()).toBe(200);
   await expect(profileButton).toBeVisible();
-  await expect(profileButton).toHaveAttribute(
-    "aria-label",
-    "Open profile and VIP rewards for Amina Rahman"
-  );
+  await expect(profileButton).toHaveAccessibleName(/Amina.*Amina Rahman/i);
 
   // Profile modal: VIP tier badge, loyalty balance, quick reorder, price alerts, and actions.
   await profileButton.click();
@@ -681,10 +676,7 @@ test("Auth validates, logs in, refreshes after reload, signs out, and registers"
   await expect(page).toHaveURL(/\/$/);
   const newProfileButton = page.getByTestId("profile-open-btn");
   await expect(newProfileButton).toBeVisible();
-  await expect(newProfileButton).toHaveAttribute(
-    "aria-label",
-    "Open profile and VIP rewards for E2E Shopper"
-  );
+  await expect(newProfileButton).toHaveAccessibleName(/E2E.*E2E Shopper/i);
 
   // Account dashboard greets the member and exposes rewards + quick reorder.
   await page.goto("/account", { waitUntil: "networkidle" });
@@ -840,19 +832,19 @@ test("Concierge answers with grounded fallback when GEMINI_API_KEY is absent and
 // Admin console (first-run claim on a fresh server, or the configured state)
 // ---------------------------------------------------------------------------
 
-test("Admin console claims the first administrator and exposes staff tabs", async ({ page }) => {
+test("Operations Hub claims the first administrator and exposes capability-gated tabs, SLA KPIs, stock controls, and Team CRUD", async ({ page }) => {
   const issues = trackPageErrors(page);
 
   await page.goto("/admin", { waitUntil: "networkidle" });
   await expect(
-    page.getByRole("heading", { level: 1, name: "Role & Operations Console" })
+    page.getByRole("heading", { level: 1, name: "Operations Hub" })
   ).toBeVisible();
 
   const bootstrapForm = page.getByTestId("admin-bootstrap-form");
   const disabledNotice = page.getByTestId("admin-bootstrap-disabled");
   const signInRequired = page.getByRole("heading", {
     level: 2,
-    name: "Sign in required",
+    name: "Sign in to continue",
     exact: true,
   });
   await expect(bootstrapForm.or(disabledNotice).or(signInRequired).first()).toBeVisible();
@@ -866,7 +858,7 @@ test("Admin console claims the first administrator and exposes staff tabs", asyn
       (res) =>
         res.url().endsWith("/api/v1/admin/bootstrap") && res.request().method() === "POST"
     );
-    await page.getByRole("button", { name: "Claim administrator role" }).click();
+    await page.getByRole("button", { name: "Create administrator account" }).click();
     expect((await bootstrapResponse).status()).toBe(201);
     await expect(bootstrapForm).toHaveCount(0);
     claimed = true;
@@ -875,9 +867,23 @@ test("Admin console claims the first administrator and exposes staff tabs", asyn
   const hasTabs = claimed || (await page.getByTestId("admin-tab-overview").isVisible());
   if (hasTabs) {
     await expect(page.getByTestId("profile-open-btn")).toBeVisible();
+    await expect(page.getByTestId("role-sla-kpi-strip")).toBeVisible();
     await expect(page.getByTestId("admin-tab-orders")).toBeVisible();
     await expect(page.getByTestId("admin-tab-catalog")).toBeVisible();
     await expect(page.getByTestId("admin-tab-users")).toBeVisible();
+
+    // Verify zero horizontal overflow and WCAG AA on Operations Hub across 3 viewports
+    for (const vp of [
+      { width: 1280, height: 720 },
+      { width: 768, height: 1024 },
+      { width: 375, height: 812 },
+    ]) {
+      await page.setViewportSize(vp);
+      await expectNoHorizontalOverflow(page, `Operations Hub overview at ${vp.width}x${vp.height}`);
+    }
+    await page.setViewportSize({ width: 1280, height: 720 });
+    const opsAxe = await new AxeBuilder({ page }).withTags(AXE_TAGS).analyze();
+    expect(formatViolations(opsAxe.violations), "Operations Hub axe violations").toEqual([]);
 
     await page.getByTestId("admin-tab-overview").click();
     await expect(page.getByText("Total orders", { exact: true })).toBeVisible();
@@ -894,14 +900,41 @@ test("Admin console claims the first administrator and exposes staff tabs", asyn
     await expect(
       page.getByRole("heading", { name: "Manage catalog (21 items)" })
     ).toBeVisible();
+    await expect(page.getByTestId("stock-pill-1")).toBeVisible();
+
+    // Quick-adjust stock (+1 with Restock reason)
+    const beforeQtyText = await page.getByTestId("stock-qty-1").innerText();
+    const beforeQty = Number.parseInt(beforeQtyText.trim(), 10);
+    const stockRes = page.waitForResponse(
+      (res) =>
+        res.url().endsWith("/api/v1/admin/products/1/stock") && res.request().method() === "POST"
+    );
+    await page.getByTestId("stock-inc-1").click();
+    expect((await stockRes).status()).toBe(200);
+    await expect(page.getByTestId("stock-qty-1")).toHaveText(String(beforeQty + 1));
 
     await page.getByTestId("admin-tab-zones").click();
     await expect(page.getByTestId("admin-zones-panel")).toBeVisible();
     await expect(page.getByTestId("admin-zones-panel")).toContainText("Gulshan · Banani · Baridhara");
 
     await page.getByTestId("admin-tab-users").click();
+    await expect(page.getByTestId("team-management-panel")).toBeVisible();
     await expect(page.getByRole("columnheader", { name: "Assigned role" })).toBeVisible();
     await expect(page.getByText("E2E Administrator").first()).toBeVisible();
+
+    // Invite a new team member via modal and verify audit log records it
+    const inviteEmail = `support-e2e-${Date.now()}@zipgrip.com`;
+    await page.getByTestId("team-invite-btn").click();
+    await expect(page.getByTestId("team-invite-dialog")).toBeVisible();
+    await page.locator("#invite-name").fill("Nusrat Jahan");
+    await page.locator("#invite-email").fill(inviteEmail);
+    const createRes = page.waitForResponse(
+      (res) => res.url().endsWith("/api/v1/admin/users") && res.request().method() === "POST"
+    );
+    await page.getByRole("button", { name: "Save member" }).click();
+    expect((await createRes).status()).toBe(201);
+    await expect(page.getByTestId(`team-row-${inviteEmail}`)).toBeVisible();
+    await expect(page.getByTestId("admin-audit-log-panel")).toContainText("Nusrat Jahan");
   } else if (await signInRequired.isVisible()) {
     // A reused server whose administrator was already claimed in an earlier run.
     await expect(
@@ -910,7 +943,7 @@ test("Admin console claims the first administrator and exposes staff tabs", asyn
   } else {
     await expect(disabledNotice).toBeVisible();
     await expect(
-      page.getByRole("heading", { name: "Administrator setup is disabled" })
+      page.getByRole("heading", { name: "Administrator setup is locked" })
     ).toBeVisible();
   }
 

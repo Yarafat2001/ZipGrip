@@ -45,14 +45,21 @@ import { useOrderTracking } from "@/features/orders/OrderTrackingContext";
 import { useCart } from "@/features/checkout/CartContext";
 import { useWishlist } from "@/features/wishlist/WishlistContext";
 
-const STAFF_PERMISSION_LABELS: Record<Permission, string> = {
-  "orders:read:all": "Read all Dhaka storefront orders",
-  "orders:update_status": "Advance order fulfillment stages",
-  "subscribers:read": "View ZipGrip Circle subscriber counts",
-  "catalog:write": "Update SKU pricing, stock & Dhaka delivery zones",
-  "analytics:read": "Inspect store revenue & operational KPIs",
-  "users:read": "View member & team directory",
-  "users:update_role": "Assign & govern staff RBAC roles",
+const STAFF_PERMISSION_LABELS: Partial<Record<Permission, string>> = {
+  "orders.read": "Read all Dhaka storefront orders",
+  "orders.note": "Add order notes and follow-ups",
+  "tickets.manage": "Handle customer support tickets",
+  "customers.read": "View customer profiles & Circle subscribers",
+  "refunds.request": "Submit refund requests",
+  "catalog.write": "Update product pricing, tags & availability",
+  "inventory.write": "Adjust live stock quantities & thresholds",
+  "orders.fulfill": "Advance order fulfillment milestones",
+  "bundles.manage": "Manage curated bundles & Dhaka delivery zones",
+  "staff.view": "View store revenue & operational SLA metrics",
+  "users.manage": "Manage team accounts and invitations",
+  "roles.manage": "Assign role presets and custom capabilities",
+  "settings.write": "Configure storefront operational settings",
+  "audit.read": "Review immutable activity audit logs",
 };
 
 function getInitials(name: string): string {
@@ -599,27 +606,34 @@ export function AccountDashboardPage() {
               />
               <p className="relative inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-[0.14em] text-[#f8de73]">
                 <ShieldCheck className="h-3.5 w-3.5 text-[#f0c400]" strokeWidth={1.85} aria-hidden="true" />
-                RBAC Access Credential
+                Operations Access
               </p>
               <h2 className="relative mt-2 font-serif text-[28px] font-medium leading-tight text-[#fdfbf7]">
                 {formatRoleLabel(user.role)}
               </h2>
-              <p className="relative mt-1.5 text-xs leading-relaxed text-[#e6e0d4]/85">
-                {user.permissions.length} operational permissions active on {tenant.name}.
-              </p>
-
-              <ul className="relative mt-5 space-y-2 border-t border-white/15 pt-4 text-[13px] text-[#f4f0e8]">
-                {user.permissions.map((perm) => (
-                  <li key={perm} className="flex items-start gap-2">
-                    <Check
-                      className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#f0c400]"
-                      strokeWidth={2.2}
-                      aria-hidden="true"
-                    />
-                    <span>{STAFF_PERMISSION_LABELS[perm] ?? perm}</span>
-                  </li>
-                ))}
-              </ul>
+              {(() => {
+                const displayPerms = user.permissions.filter((p) => p.includes("."));
+                const list = displayPerms.length > 0 ? displayPerms : user.permissions;
+                return (
+                  <>
+                    <p className="relative mt-1.5 text-xs leading-relaxed text-[#e6e0d4]/85">
+                      {list.length} active capabilities on {tenant.name}.
+                    </p>
+                    <ul className="relative mt-5 space-y-2 border-t border-white/15 pt-4 text-[13px] text-[#f4f0e8]">
+                      {list.map((perm) => (
+                        <li key={perm} className="flex items-start gap-2">
+                          <Check
+                            className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#f0c400]"
+                            strokeWidth={2.2}
+                            aria-hidden="true"
+                          />
+                          <span>{STAFF_PERMISSION_LABELS[perm] ?? perm}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  </>
+                );
+              })()}
             </div>
 
             <div className="rounded-2xl border border-line bg-surface p-5">

@@ -2,6 +2,7 @@ using System.Text;
 using System.Threading.RateLimiting;
 using FluentValidation;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Diagnostics.HealthChecks;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.RateLimiting;
@@ -11,6 +12,7 @@ using Microsoft.IdentityModel.Tokens;
 using Microsoft.OpenApi.Models;
 using ZipGrip.Api.Common;
 using ZipGrip.Api.Data;
+using ZipGrip.Api.Features.Admin;
 using ZipGrip.Api.Features.Auth;
 using ZipGrip.Api.Features.Cart;
 using ZipGrip.Api.Features.Orders;
@@ -68,6 +70,11 @@ builder.Services.AddScoped<IValidator<CreateOrderRequest>, CreateOrderRequestVal
 builder.Services.AddScoped<IValidator<UpdateCartRequest>, UpdateCartRequestValidator>();
 builder.Services.AddScoped<IValidator<LoginRequest>, LoginRequestValidator>();
 builder.Services.AddScoped<IValidator<RegisterRequest>, RegisterRequestValidator>();
+builder.Services.AddScoped<IValidator<CreateTeamUserRequest>, CreateTeamUserRequestValidator>();
+builder.Services.AddScoped<IValidator<UpdateTeamUserRequest>, UpdateTeamUserRequestValidator>();
+builder.Services.AddScoped<IValidator<AdjustStockRequest>, AdjustStockRequestValidator>();
+builder.Services.AddSingleton<IAuthorizationHandler, CapabilityAuthorizationHandler>();
+builder.Services.AddSingleton<IAuthorizationMiddlewareResultHandler, ProblemDetailsAuthorizationResultHandler>();
 
 builder.Services.AddProblemDetails();
 
@@ -107,7 +114,7 @@ builder.Services.AddCors(options =>
 {
     options.AddPolicy("Spa", policy => policy
         .WithOrigins(allowedOrigins)
-        .WithMethods("GET", "POST", "PUT", "DELETE", "OPTIONS")
+        .WithMethods("GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS")
         .WithHeaders("Content-Type", "Accept", "Authorization", "X-Tenant-Id", "X-Cart-Id")
         .WithExposedHeaders("Location", "Retry-After")
         .AllowCredentials());
@@ -205,7 +212,13 @@ builder.Services
             }
         };
     });
-builder.Services.AddAuthorization();
+builder.Services.AddAuthorization(options =>
+{
+    foreach (var capability in Capabilities.All)
+    {
+        options.AddPolicy(capability, policy => policy.Requirements.Add(new CapabilityRequirement(capability)));
+    }
+});
 
 // ---------------------------------------------------------------------------
 // Health checks & OpenAPI

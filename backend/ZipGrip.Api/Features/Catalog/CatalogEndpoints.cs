@@ -15,7 +15,12 @@ public sealed record ProductDto(
     string Tag,
     string ImageUrl,
     string Description,
-    bool InStock);
+    bool InStock,
+    int OnHandQty,
+    int ReservedQty,
+    int LowStockThreshold,
+    int AvailableQty,
+    string StockStatus);
 
 public sealed record BundleDto(
     string Id,
@@ -141,7 +146,7 @@ public sealed class CatalogEndpoints : IEndpoint
         return TypedResults.Ok(bundles.Select(ToDto).ToArray());
     }
 
-    private static ProductDto ToDto(Product product) => new(
+    public static ProductDto ToDto(Product product) => new(
         product.Id,
         product.Slug,
         product.Name,
@@ -151,7 +156,12 @@ public sealed class CatalogEndpoints : IEndpoint
         product.Tag,
         product.ImageUrl,
         product.Description,
-        product.InStock);
+        product.AvailableQty > 0,
+        product.OnHandQty,
+        product.ReservedQty,
+        product.LowStockThreshold,
+        product.AvailableQty,
+        product.StockStatus);
 
     private static BundleDto ToDto(Bundle bundle) => new(
         bundle.Id,

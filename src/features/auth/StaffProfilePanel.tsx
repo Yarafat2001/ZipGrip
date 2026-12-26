@@ -20,14 +20,21 @@ import { formatMoney } from "@/lib/utils";
 import { useTenant } from "@/features/tenant/TenantContext";
 import { useAuth } from "./AuthContext";
 
-const PERMISSION_LABELS: Record<Permission, string> = {
-  "orders:read:all": "View all storefront orders",
-  "orders:update_status": "Update fulfillment milestones",
-  "subscribers:read": "Access ZipGrip Circle subscribers",
-  "catalog:write": "Manage catalog pricing, stock & zones",
-  "analytics:read": "View store revenue & KPI analytics",
-  "users:read": "Inspect member & staff directory",
-  "users:update_role": "Assign & govern staff RBAC roles",
+const PERMISSION_LABELS: Partial<Record<Permission, string>> = {
+  "orders.read": "View all storefront orders",
+  "orders.note": "Add order notes & customer updates",
+  "tickets.manage": "Manage support inquiries & tickets",
+  "customers.read": "View customer profiles & Circle subscribers",
+  "refunds.request": "Submit threshold-capped refund requests",
+  "catalog.write": "Edit catalog pricing, tags & availability",
+  "inventory.write": "Adjust live stock quantities & thresholds",
+  "orders.fulfill": "Advance order fulfillment & courier dispatch",
+  "bundles.manage": "Manage curated bundles & Dhaka delivery zones",
+  "staff.view": "Inspect store performance & SLA metrics",
+  "users.manage": "Invite, edit, suspend & remove team accounts",
+  "roles.manage": "Assign role presets & custom capabilities",
+  "settings.write": "Update storefront operational settings",
+  "audit.read": "Review immutable security & stock audit trail",
 };
 
 interface StaffProfilePanelProps {
@@ -233,23 +240,29 @@ export function StaffProfilePanel({ enabled, onNavigate }: StaffProfilePanelProp
         </ul>
       </div>
 
-      {/* Authorized RBAC Capabilities */}
-      <div className="rounded-xl border border-line bg-surface p-4">
-        <div className="flex items-center justify-between gap-2">
-          <h4 className="kicker-editorial text-gold-text">Authorized permissions</h4>
-          <span className="tabular text-xs font-semibold text-navy">
-            {user.permissions.length} granted
-          </span>
-        </div>
-        <ul className="mt-3 space-y-2 text-[13px] leading-snug text-secondary">
-          {user.permissions.map((perm) => (
-            <li key={perm} className="flex items-start gap-2">
-              <Check className="mt-0.5 h-3.5 w-3.5 shrink-0 text-gold-text" strokeWidth={2.2} aria-hidden="true" />
-              <span>{PERMISSION_LABELS[perm] ?? perm}</span>
-            </li>
-          ))}
-        </ul>
-      </div>
+      {/* Authorized Capabilities (canonical dot-capabilities, clean human labels) */}
+      {(() => {
+        const displayPerms = user.permissions.filter((p) => p.includes("."));
+        const list = displayPerms.length > 0 ? displayPerms : user.permissions;
+        return (
+          <div className="rounded-xl border border-line bg-surface p-4">
+            <div className="flex items-center justify-between gap-2">
+              <h4 className="kicker-editorial text-gold-text">Included access</h4>
+              <span className="tabular text-xs font-semibold text-navy">
+                {list.length} active
+              </span>
+            </div>
+            <ul className="mt-3 space-y-2 text-[13px] leading-snug text-secondary">
+              {list.map((perm) => (
+                <li key={perm} className="flex items-start gap-2">
+                  <Check className="mt-0.5 h-3.5 w-3.5 shrink-0 text-gold-text" strokeWidth={2.2} aria-hidden="true" />
+                  <span>{PERMISSION_LABELS[perm] ?? perm}</span>
+                </li>
+              ))}
+            </ul>
+          </div>
+        );
+      })()}
     </div>
   );
 }

@@ -2,7 +2,31 @@ import type { components } from "./schema";
 
 export type TenantConfig = components["schemas"]["TenantConfigDto"];
 export type FeatureFlags = components["schemas"]["FeatureFlagsDto"];
-export type Product = components["schemas"]["ProductDto"];
+export type StockStatus = "in_stock" | "low_stock" | "out_of_stock";
+
+export type Product = components["schemas"]["ProductDto"] & {
+  onHandQty?: number;
+  reservedQty?: number;
+  lowStockThreshold?: number;
+  availableQty?: number;
+  stockStatus?: StockStatus;
+};
+
+export function getProductAvailableQty(product: Product): number {
+  if (typeof product.availableQty === "number") return Math.max(0, product.availableQty);
+  if (typeof product.onHandQty === "number") {
+    return Math.max(0, product.onHandQty - (product.reservedQty ?? 0));
+  }
+  return product.inStock ? 10 : 0;
+}
+
+export function getProductStockStatus(product: Product): StockStatus {
+  if (product.stockStatus) return product.stockStatus;
+  const avail = getProductAvailableQty(product);
+  if (avail <= 0 || !product.inStock) return "out_of_stock";
+  if (avail <= (product.lowStockThreshold ?? 6)) return "low_stock";
+  return "in_stock";
+}
 export type Bundle = components["schemas"]["BundleDto"];
 export type CartLineDto = components["schemas"]["CartLineDto"];
 export type Hub = components["schemas"]["HubDto"];

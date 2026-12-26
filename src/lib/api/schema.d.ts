@@ -396,6 +396,15 @@ export interface components {
             imageUrl: string;
             description: string;
             inStock: boolean;
+            /** Format: int32 */
+            onHandQty?: number;
+            /** Format: int32 */
+            reservedQty?: number;
+            /** Format: int32 */
+            lowStockThreshold?: number;
+            /** Format: int32 */
+            availableQty?: number;
+            stockStatus?: "in_stock" | "low_stock" | "out_of_stock";
         };
         RegisterRequest: {
             fullName: string;

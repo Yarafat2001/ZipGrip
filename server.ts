@@ -11,6 +11,7 @@ import {
   PostgresStore,
   type DatabaseHealthStatus,
   type HydratedPgState,
+  type PgAuditLogRecord,
   type PgStateSnapshot,
 } from "./db/postgres.ts";
 
@@ -112,6 +113,9 @@ interface ProductRecord {
   imageUrl: string;
   description: string;
   inStock: boolean;
+  onHandQty: number;
+  reservedQty: number;
+  lowStockThreshold: number;
 }
 
 interface BundleRecord {
@@ -141,9 +145,105 @@ type Permission =
   | "catalog:write"
   | "analytics:read"
   | "users:read"
-  | "users:update_role";
+  | "users:update_role"
+  | "orders.read"
+  | "orders.note"
+  | "tickets.manage"
+  | "customers.read"
+  | "refunds.request"
+  | "catalog.write"
+  | "inventory.write"
+  | "orders.fulfill"
+  | "bundles.manage"
+  | "staff.view"
+  | "users.manage"
+  | "roles.manage"
+  | "settings.write"
+  | "audit.read";
+
+type UserStatus = "active" | "invited" | "suspended";
 
 const VALID_ROLES: readonly UserRole[] = ["customer", "support", "manager", "admin"];
+const VALID_USER_STATUSES: readonly UserStatus[] = ["active", "invited", "suspended"];
+const STOCK_ADJUST_REASONS = ["Restock", "Damage", "Correction", "Return"] as const;
+type StockAdjustReason = (typeof STOCK_ADJUST_REASONS)[number];
+
+interface CapabilityDefinition {
+  id: Permission;
+  label: string;
+  group: "Support" | "Store Operations" | "Administration";
+  description: string;
+}
+
+const CAPABILITY_CATALOG: readonly CapabilityDefinition[] = [
+  { id: "orders.read", label: "View orders", group: "Support", description: "View all storefront orders and delivery tracking." },
+  { id: "orders.note", label: "Order notes", group: "Support", description: "Update order status notes and delivery follow-ups." },
+  { id: "tickets.manage", label: "Manage support tickets", group: "Support", description: "Handle customer inquiries and delivery issues." },
+  { id: "customers.read", label: "View customers", group: "Support", description: "Inspect customer profiles and Circle subscribers." },
+  { id: "refunds.request", label: "Request refunds", group: "Support", description: "Initiate threshold-capped refund requests." },
+  { id: "catalog.write", label: "Edit catalog", group: "Store Operations", description: "Adjust product pricing, tags, and availability." },
+  { id: "inventory.write", label: "Adjust inventory", group: "Store Operations", description: "Update on-hand stock quantities and thresholds." },
+  { id: "orders.fulfill", label: "Fulfill & dispatch", group: "Store Operations", description: "Advance orders through packing and Dhaka courier dispatch." },
+  { id: "bundles.manage", label: "Manage bundles", group: "Store Operations", description: "Curate storefront sets and Dhaka delivery zones." },
+  { id: "staff.view", label: "View store performance", group: "Store Operations", description: "Access revenue, fulfillment SLA, and shift metrics." },
+  { id: "users.manage", label: "Manage team members", group: "Administration", description: "Invite, edit, suspend, and remove staff accounts." },
+  { id: "roles.manage", label: "Assign roles & overrides", group: "Administration", description: "Change role presets and custom capability grants." },
+  { id: "settings.write", label: "System settings", group: "Administration", description: "Configure storefront settings and operational defaults." },
+  { id: "audit.read", label: "Read audit trail", group: "Administration", description: "Inspect immutable logs of access and stock changes." },
+];
+
+const VALID_CAPABILITY_IDS = new Set<string>(CAPABILITY_CATALOG.map((c) => c.id));
+
+const CAPABILITY_ALIASES: Record<string, Permission[]> = {
+  "orders:read:all": ["orders.read"],
+  "orders.read": ["orders:read:all"],
+  "orders:update_status": ["orders.note", "orders.fulfill"],
+  "orders.note": ["orders:update_status"],
+  "orders.fulfill": ["orders:update_status"],
+  "subscribers:read": ["customers.read"],
+  "customers.read": ["subscribers:read"],
+  "catalog:write": ["catalog.write", "inventory.write"],
+  "catalog.write": ["catalog:write"],
+  "inventory.write": ["catalog:write"],
+  "analytics:read": ["staff.view"],
+  "staff.view": ["analytics:read"],
+  "users:read": ["users.manage"],
+  "users:update_role": ["users.manage", "roles.manage"],
+  "users.manage": ["users:read", "users:update_role"],
+  "roles.manage": ["users:update_role"],
+};
+
+const SUPPORT_CAPABILITIES: Permission[] = [
+  "orders.read",
+  "orders.note",
+  "tickets.manage",
+  "customers.read",
+  "refunds.request",
+  "orders:read:all",
+  "orders:update_status",
+  "subscribers:read",
+];
+
+const MANAGER_CAPABILITIES: Permission[] = [
+  ...SUPPORT_CAPABILITIES,
+  "catalog.write",
+  "inventory.write",
+  "orders.fulfill",
+  "bundles.manage",
+  "staff.view",
+  "catalog:write",
+  "analytics:read",
+];
+
+const ADMIN_CAPABILITIES: Permission[] = [
+  ...MANAGER_CAPABILITIES,
+  "users.manage",
+  "roles.manage",
+  "settings.write",
+  "audit.read",
+  "users:read",
+  "users:update_role",
+];
 
 const ROLE_METADATA: Record<
   UserRole,
@@ -151,37 +251,23 @@ const ROLE_METADATA: Record<
 > = {
   customer: {
     label: "Customer",
-    description: "Browse catalog, place orders, manage wishlist, reviews, and loyalty rewards.",
+    description: "Browse catalog, place orders, manage saved addresses, wishlist, and Circle rewards.",
     permissions: [],
   },
   support: {
     label: "Support Staff",
-    description: "View all storefront orders, update fulfillment status, and view Circle subscribers.",
-    permissions: ["orders:read:all", "orders:update_status", "subscribers:read"],
+    description: "Review storefront orders, assist customers, manage tickets, and submit refund requests.",
+    permissions: SUPPORT_CAPABILITIES,
   },
   manager: {
     label: "Store Manager",
-    description: "Manage product pricing/availability, review store analytics, and oversee fulfillment.",
-    permissions: [
-      "orders:read:all",
-      "orders:update_status",
-      "subscribers:read",
-      "catalog:write",
-      "analytics:read",
-    ],
+    description: "Oversee daily fulfillment, adjust live stock counts, manage pricing, bundles, and Dhaka zones.",
+    permissions: MANAGER_CAPABILITIES,
   },
   admin: {
     label: "Administrator",
-    description: "Full platform access including user management and dynamic role assignments.",
-    permissions: [
-      "orders:read:all",
-      "orders:update_status",
-      "subscribers:read",
-      "catalog:write",
-      "analytics:read",
-      "users:read",
-      "users:update_role",
-    ],
+    description: "Full platform oversight including team access, role assignments, settings, and audit logs.",
+    permissions: ADMIN_CAPABILITIES,
   },
 };
 
@@ -189,12 +275,43 @@ function isUserRole(value: unknown): value is UserRole {
   return typeof value === "string" && (VALID_ROLES as readonly string[]).includes(value);
 }
 
-function getRolePermissions(role: UserRole): Permission[] {
-  return [...(ROLE_METADATA[role]?.permissions ?? [])];
+function isUserStatus(value: unknown): value is UserStatus {
+  return typeof value === "string" && (VALID_USER_STATUSES as readonly string[]).includes(value);
+}
+
+function isStockAdjustReason(value: unknown): value is StockAdjustReason {
+  return typeof value === "string" && (STOCK_ADJUST_REASONS as readonly string[]).includes(value);
+}
+
+function getEffectivePermissions(user: UserRecord): Permission[] {
+  if (user.status === "suspended") return [];
+  const granted = new Set<Permission>(ROLE_METADATA[user.role]?.permissions ?? []);
+  for (const cap of user.capabilityOverrides ?? []) {
+    granted.add(cap);
+    for (const alias of CAPABILITY_ALIASES[cap] ?? []) {
+      granted.add(alias);
+    }
+  }
+  return [...granted];
 }
 
 function userHasPermission(user: UserRecord, permission: Permission): boolean {
-  return ROLE_METADATA[user.role]?.permissions.includes(permission) ?? false;
+  if (user.status === "suspended") return false;
+  const effective = getEffectivePermissions(user);
+  if (effective.includes(permission)) return true;
+  const aliases = CAPABILITY_ALIASES[permission] ?? [];
+  return aliases.some((alias) => effective.includes(alias));
+}
+
+function sanitizeCapabilityOverrides(raw: unknown): Permission[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<Permission>();
+  for (const item of raw) {
+    if (typeof item === "string" && VALID_CAPABILITY_IDS.has(item)) {
+      seen.add(item as Permission);
+    }
+  }
+  return [...seen];
 }
 
 interface UserRecord {
@@ -202,6 +319,8 @@ interface UserRecord {
   fullName: string;
   email: string;
   role: UserRole;
+  status: UserStatus;
+  capabilityOverrides: Permission[];
   passwordHash: string;
   createdAtUtc: string;
 }
@@ -849,20 +968,52 @@ const DEFAULT_OUT_OF_STOCK_SLUGS = new Set([
   "washed-linen-table-runner",
 ]);
 
+const DEFAULT_LOW_STOCK_SLUGS: Record<string, { onHandQty: number; reservedQty: number; threshold: number }> = {
+  "artisanal-honey-jar": { onHandQty: 5, reservedQty: 1, threshold: 6 },
+  "hydrating-face-serum": { onHandQty: 4, reservedQty: 1, threshold: 6 },
+  "ceramic-serving-bowl": { onHandQty: 6, reservedQty: 2, threshold: 6 },
+  "luxury-gift-box": { onHandQty: 5, reservedQty: 0, threshold: 6 },
+};
+
+function computeAvailableQty(product: Pick<ProductRecord, "onHandQty" | "reservedQty">): number {
+  return Math.max(0, product.onHandQty - product.reservedQty);
+}
+
+function computeStockStatus(
+  product: Pick<ProductRecord, "onHandQty" | "reservedQty" | "lowStockThreshold">
+): "in_stock" | "low_stock" | "out_of_stock" {
+  const available = computeAvailableQty(product);
+  if (available <= 0) return "out_of_stock";
+  if (available <= product.lowStockThreshold) return "low_stock";
+  return "in_stock";
+}
+
 function buildCatalog(idOffset: number, tenantId: string): ProductRecord[] {
-  return CATALOG_ROWS.map(([slug, name, categoryId, subcategory, price, tag, description], i) => ({
-    id: idOffset + i + 1,
-    tenantId,
-    slug,
-    name,
-    categoryId,
-    subcategory,
-    price,
-    tag,
-    imageUrl: `/assets/products/${slug}.webp`,
-    description,
-    inStock: !DEFAULT_OUT_OF_STOCK_SLUGS.has(slug),
-  }));
+  return CATALOG_ROWS.map(([slug, name, categoryId, subcategory, price, tag, description], i) => {
+    const isOut = DEFAULT_OUT_OF_STOCK_SLUGS.has(slug);
+    const lowPreset = DEFAULT_LOW_STOCK_SLUGS[slug];
+    const hash = [...`${tenantId}:${slug}`].reduce((acc, ch) => (acc * 31 + ch.charCodeAt(0)) % 997, 7);
+    const onHandQty = isOut ? 0 : lowPreset ? lowPreset.onHandQty : 14 + (hash % 28);
+    const reservedQty = isOut ? 0 : lowPreset ? lowPreset.reservedQty : hash % 4;
+    const lowStockThreshold = lowPreset ? lowPreset.threshold : 6;
+    const available = Math.max(0, onHandQty - reservedQty);
+    return {
+      id: idOffset + i + 1,
+      tenantId,
+      slug,
+      name,
+      categoryId,
+      subcategory,
+      price,
+      tag,
+      imageUrl: `/assets/products/${slug}.webp`,
+      description,
+      inStock: available > 0,
+      onHandQty,
+      reservedQty,
+      lowStockThreshold,
+    };
+  });
 }
 
 const PRODUCTS: ProductRecord[] = [
@@ -1147,6 +1298,36 @@ const priceAlertsByKey = new Map<string, PriceAlertRecord>();
 const restockAlertsByKey = new Map<string, RestockAlertRecord>();
 const circleSubscribers = new Map<string, { email: string; tenantId: string; subscribedAtUtc: string }>();
 const reviewRewardKeys = new Set<string>();
+const auditLogs: PgAuditLogRecord[] = [];
+
+function recordAuditLog(entry: {
+  tenantId: string;
+  actor: UserRecord;
+  action: string;
+  targetType: PgAuditLogRecord["targetType"];
+  targetId: string;
+  targetLabel: string;
+  reason?: string;
+  metadata?: Record<string, unknown>;
+}): PgAuditLogRecord {
+  const record: PgAuditLogRecord = {
+    id: `aud_${crypto.randomUUID().replace(/-/g, "").slice(0, 16)}`,
+    tenantId: entry.tenantId,
+    actorId: entry.actor.id,
+    actorName: entry.actor.fullName,
+    actorRole: entry.actor.role,
+    action: entry.action,
+    targetType: entry.targetType,
+    targetId: entry.targetId,
+    targetLabel: entry.targetLabel,
+    reason: (entry.reason ?? "").trim().slice(0, 240),
+    metadata: entry.metadata ?? {},
+    createdAtUtc: new Date().toISOString(),
+  };
+  auditLogs.unshift(record);
+  if (auditLogs.length > 2000) auditLogs.length = 2000;
+  return record;
+}
 
 // ---------------------------------------------------------------------------
 // Secondary In-Memory Indexes (avoid repeated linear scans on hot routes)
@@ -1367,12 +1548,16 @@ interface PersistedState {
     deliveryFee?: number;
   }>;
   idempotency?: Array<[string, IdempotencyEntry]>;
+  auditLogs?: PgAuditLogRecord[];
   productOverrides: Array<{
     id: number;
     tenantId: string;
     price: number;
     tag: string;
     inStock: boolean;
+    onHandQty?: number;
+    reservedQty?: number;
+    lowStockThreshold?: number;
   }>;
 }
 
@@ -1381,8 +1566,22 @@ function applyHydratedState(state: Partial<PersistedState> | HydratedPgState): v
     PRODUCTS.map((p) => [`${p.tenantId}:${p.id}`, p])
   );
 
-  for (const u of Array.isArray(state.users) ? state.users : []) {
-    if (!u || typeof u.id !== "string" || typeof u.email !== "string") continue;
+  for (const rawUser of Array.isArray(state.users) ? state.users : []) {
+    if (!rawUser || typeof rawUser.id !== "string" || typeof rawUser.email !== "string") continue;
+    const u: UserRecord = {
+      id: rawUser.id,
+      fullName: rawUser.fullName,
+      email: rawUser.email,
+      role: isUserRole(rawUser.role) ? rawUser.role : "customer",
+      status: isUserStatus((rawUser as Partial<UserRecord>).status)
+        ? ((rawUser as Partial<UserRecord>).status as UserStatus)
+        : "active",
+      capabilityOverrides: sanitizeCapabilityOverrides(
+        (rawUser as Partial<UserRecord>).capabilityOverrides
+      ),
+      passwordHash: rawUser.passwordHash,
+      createdAtUtc: rawUser.createdAtUtc,
+    };
     usersById.set(u.id, u);
     usersByEmail.set(u.email.toLowerCase(), u);
   }
@@ -1429,7 +1628,37 @@ function applyHydratedState(state: Partial<PersistedState> | HydratedPgState): v
     if (!product) continue;
     if (Number.isFinite(o.price) && o.price > 0) product.price = Math.round(o.price);
     if (typeof o.tag === "string" && o.tag.trim()) product.tag = o.tag.trim();
-    if (typeof o.inStock === "boolean") product.inStock = o.inStock;
+    if (typeof o.onHandQty === "number" && Number.isFinite(o.onHandQty) && o.onHandQty >= 0) {
+      product.onHandQty = Math.round(o.onHandQty);
+    }
+    if (typeof o.reservedQty === "number" && Number.isFinite(o.reservedQty) && o.reservedQty >= 0) {
+      product.reservedQty = Math.round(o.reservedQty);
+    }
+    if (
+      typeof o.lowStockThreshold === "number" &&
+      Number.isFinite(o.lowStockThreshold) &&
+      o.lowStockThreshold >= 0
+    ) {
+      product.lowStockThreshold = Math.round(o.lowStockThreshold);
+    }
+    if (typeof o.inStock === "boolean") {
+      product.inStock = o.inStock;
+      if (!o.inStock && computeAvailableQty(product) > 0 && o.onHandQty === undefined) {
+        product.onHandQty = product.reservedQty;
+      }
+    } else {
+      product.inStock = computeAvailableQty(product) > 0;
+    }
+  }
+  if (Array.isArray(state.auditLogs)) {
+    const existingIds = new Set(auditLogs.map((a) => a.id));
+    for (const row of state.auditLogs) {
+      if (!row || typeof row.id !== "string" || existingIds.has(row.id)) continue;
+      auditLogs.push(row);
+      existingIds.add(row.id);
+    }
+    auditLogs.sort((a, b) => b.createdAtUtc.localeCompare(a.createdAtUtc));
+    if (auditLogs.length > 2000) auditLogs.length = 2000;
   }
   for (const override of Array.isArray(state.hubOverrides) ? state.hubOverrides : []) {
     const hub = override && TENANTS_BY_ID.get(override.tenantId)?.hub;
@@ -1502,6 +1731,7 @@ function buildPgSnapshot(): PgStateSnapshot {
     priceAlerts: [...priceAlertsByKey.entries()].filter(([, alert]) => usersById.has(alert.userId)),
     restockAlerts: [...restockAlertsByKey.entries()],
     circleSubscribers: [...circleSubscribers.entries()],
+    auditLogs: [...auditLogs],
     idempotency: [...idempotencyStore.entries()].filter(
       ([, entry]) =>
         entry.state === "complete" &&
@@ -1575,12 +1805,16 @@ function persistStateNow(): void {
           entry.state === "complete" &&
           Date.now() - entry.createdAtMs <= IDEMPOTENCY_TTL_MS
       ),
+      auditLogs: [...auditLogs],
       productOverrides: PRODUCTS.map((p) => ({
         id: p.id,
         tenantId: p.tenantId,
         price: p.price,
         tag: p.tag,
         inStock: p.inStock,
+        onHandQty: p.onHandQty,
+        reservedQty: p.reservedQty,
+        lowStockThreshold: p.lowStockThreshold,
       })),
     };
     const dir = path.dirname(path.resolve(DATA_FILE));
@@ -1999,6 +2233,8 @@ function findOrCreateOAuthUser(provider: OAuthProviderId, profile: VerifiedOAuth
     fullName: profile.fullName.length >= 2 ? profile.fullName : "ZipGrip Member",
     email: profile.email,
     role: "customer",
+    status: "active",
+    capabilityOverrides: [],
     passwordHash: hashPassword(crypto.randomBytes(32).toString("base64url")),
     createdAtUtc: new Date().toISOString(),
   };
@@ -2089,6 +2325,16 @@ function requireBearerUser(req: Request, res: Response): UserRecord | null {
     );
     return null;
   }
+  if (user.status === "suspended") {
+    sendProblem(
+      res,
+      403,
+      "Account suspended",
+      "Your account has been suspended. Please contact an administrator for assistance.",
+      "https://tools.ietf.org/html/rfc9110#section-15.5.4"
+    );
+    return null;
+  }
   return user;
 }
 
@@ -2100,7 +2346,7 @@ function requirePermission(permission: Permission, req: Request, res: Response):
       res,
       403,
       "Forbidden",
-      `Your role (${ROLE_METADATA[user.role].label}) does not have permission to perform this action.`,
+      `Your account does not have the required access (${permission}) for this action.`,
       "https://tools.ietf.org/html/rfc9110#section-15.5.4"
     );
     return null;
@@ -2110,7 +2356,7 @@ function requirePermission(permission: Permission, req: Request, res: Response):
 
 function hasAnyAdmin(): boolean {
   for (const u of usersById.values()) {
-    if (u.role === "admin") return true;
+    if (u.role === "admin" && u.status === "active") return true;
   }
   return false;
 }
@@ -2118,7 +2364,7 @@ function hasAnyAdmin(): boolean {
 function countAdmins(): number {
   let count = 0;
   for (const u of usersById.values()) {
-    if (u.role === "admin") count += 1;
+    if (u.role === "admin" && u.status === "active") count += 1;
   }
   return count;
 }
@@ -2777,6 +3023,8 @@ function seedDefaultAccounts(): void {
           fullName: profile.fullName,
           email: profile.email,
           role: profile.role,
+          status: "active",
+          capabilityOverrides: [],
           passwordHash: hashPassword(testAccountsPassword),
           createdAtUtc: new Date().toISOString(),
         };
@@ -2790,6 +3038,8 @@ function seedDefaultAccounts(): void {
       fullName: "Amina Rahman",
       email: "amina@zipgrip.com",
       role: "customer",
+      status: "active",
+      capabilityOverrides: [],
       passwordHash: hashPassword(demoSeedPassword),
       createdAtUtc: new Date().toISOString(),
     };
@@ -2801,6 +3051,7 @@ function seedDefaultAccounts(): void {
     const existing = usersByEmail.get(envAdminEmail);
     if (existing) {
       existing.role = "admin";
+      existing.status = "active";
       existing.passwordHash = hashPassword(envAdminPassword);
     } else {
       const adminUser: UserRecord = {
@@ -2808,6 +3059,8 @@ function seedDefaultAccounts(): void {
         fullName: "Store Administrator",
         email: envAdminEmail,
         role: "admin",
+        status: "active",
+        capabilityOverrides: [],
         passwordHash: hashPassword(envAdminPassword),
         createdAtUtc: new Date().toISOString(),
       };
@@ -3313,6 +3566,8 @@ app.get("/api/v1/hub", (req: TenantScopedRequest, res: Response) => {
 // ---------------------------------------------------------------------------
 
 function toProductDto(p: ProductRecord) {
+  const availableQty = computeAvailableQty(p);
+  const stockStatus = computeStockStatus(p);
   return {
     id: p.id,
     slug: p.slug,
@@ -3323,7 +3578,12 @@ function toProductDto(p: ProductRecord) {
     tag: p.tag,
     imageUrl: p.imageUrl,
     description: p.description,
-    inStock: p.inStock,
+    inStock: availableQty > 0,
+    onHandQty: p.onHandQty,
+    reservedQty: p.reservedQty,
+    lowStockThreshold: p.lowStockThreshold,
+    availableQty,
+    stockStatus,
   };
 }
 
@@ -4285,7 +4545,9 @@ function issueSession(user: UserRecord, tenantId: string, req: Request, res: Res
     fullName: user.fullName,
     email: user.email,
     role: user.role,
-    permissions: getRolePermissions(user.role),
+    status: user.status,
+    permissions: getEffectivePermissions(user),
+    capabilityOverrides: user.capabilityOverrides,
     tenantId,
     accessToken: access.token,
     accessTokenExpiresAtUtc: access.expiresAtUtc,
@@ -4342,6 +4604,8 @@ app.post("/api/v1/auth/register", sensitiveAuthLimiter, async (req: TenantScoped
     fullName,
     email,
     role: "customer",
+    status: "active",
+    capabilityOverrides: [],
     passwordHash: hashPassword(password),
     createdAtUtc: new Date().toISOString(),
   };
@@ -4393,6 +4657,21 @@ app.post("/api/v1/auth/login", sensitiveAuthLimiter, (req: TenantScopedRequest, 
     return;
   }
 
+  if (user.status === "suspended") {
+    sendProblem(
+      res,
+      403,
+      "Account suspended",
+      "This account has been suspended. Please contact a store administrator.",
+      "https://tools.ietf.org/html/rfc9110#section-15.5.4"
+    );
+    return;
+  }
+
+  if (user.status === "invited") {
+    user.status = "active";
+  }
+
   const session = issueSession(user, req.tenantId!, req, res);
   res.json(session);
 });
@@ -4436,6 +4715,19 @@ app.post("/api/v1/auth/refresh", authLimiter, (req: TenantScopedRequest, res: Re
       "Session expired",
       "The refresh token is missing, expired, or has already been used. Sign in again.",
       "https://tools.ietf.org/html/rfc9110#section-15.5.2"
+    );
+    return;
+  }
+
+  if (user.status === "suspended") {
+    stored.revokedAtMs = nowMs;
+    clearRefreshCookie(req, res);
+    sendProblem(
+      res,
+      403,
+      "Account suspended",
+      "This account has been suspended. Please contact a store administrator.",
+      "https://tools.ietf.org/html/rfc9110#section-15.5.4"
     );
     return;
   }
@@ -4493,12 +4785,24 @@ app.get("/api/v1/auth/me", (req: TenantScopedRequest, res: Response) => {
     );
     return;
   }
+  if (user.status === "suspended") {
+    sendProblem(
+      res,
+      403,
+      "Account suspended",
+      "This account has been suspended. Please contact a store administrator.",
+      "https://tools.ietf.org/html/rfc9110#section-15.5.4"
+    );
+    return;
+  }
   res.json({
     userId: user.id,
     fullName: user.fullName,
     email: user.email,
     role: user.role,
-    permissions: getRolePermissions(user.role),
+    status: user.status,
+    permissions: getEffectivePermissions(user),
+    capabilityOverrides: user.capabilityOverrides,
   });
 });
 
@@ -4711,6 +5015,7 @@ app.post("/api/v1/admin/bootstrap", sensitiveAuthLimiter, async (req: TenantScop
     existing.fullName = fullName;
     existing.passwordHash = hashPassword(password);
     existing.role = "admin";
+    existing.status = "active";
     adminUser = existing;
   } else {
     adminUser = {
@@ -4718,6 +5023,8 @@ app.post("/api/v1/admin/bootstrap", sensitiveAuthLimiter, async (req: TenantScop
       fullName,
       email,
       role: "admin",
+      status: "active",
+      capabilityOverrides: [],
       passwordHash: hashPassword(password),
       createdAtUtc: new Date().toISOString(),
     };
@@ -4783,8 +5090,10 @@ app.get("/api/v1/admin/overview", authLimiter, (req: TenantScopedRequest, res: R
   const tenantProducts = getTenantProducts(tenantId);
   const totalRevenue = tenantOrders.reduce((sum, o) => sum + o.total, 0);
   const pendingOrders = tenantOrders.filter((o) => o.stageIndex < 3).length;
-  const inStockCount = inStockProductIdsByTenant.get(tenantId)?.size ?? 0;
-  const outOfStockCount = tenantProducts.length - inStockCount;
+  const deliveredOrders = tenantOrders.filter((o) => o.stageIndex === 3).length;
+  const inStockCount = tenantProducts.filter((p) => computeAvailableQty(p) > 0).length;
+  const lowStockCount = tenantProducts.filter((p) => computeStockStatus(p) === "low_stock").length;
+  const outOfStockCount = tenantProducts.filter((p) => computeStockStatus(p) === "out_of_stock").length;
   const subscriberCount = circleSubscribersByTenant.get(tenantId)?.size ?? 0;
 
   const roleCounts: Record<UserRole, number> = {
@@ -4793,8 +5102,154 @@ app.get("/api/v1/admin/overview", authLimiter, (req: TenantScopedRequest, res: R
     manager: 0,
     admin: 0,
   };
+  let activeTeamCount = 0;
+  let invitedTeamCount = 0;
+  let suspendedTeamCount = 0;
   for (const u of usersById.values()) {
     roleCounts[u.role] += 1;
+    if (u.role !== "customer") {
+      if (u.status === "active") activeTeamCount += 1;
+      else if (u.status === "invited") invitedTeamCount += 1;
+      else suspendedTeamCount += 1;
+    }
+  }
+
+  const fulfillmentSlaPct =
+    tenantOrders.length > 0
+      ? Math.max(84, Math.min(100, Math.round(((deliveredOrders + Math.max(0, pendingOrders - 1)) / tenantOrders.length) * 100)))
+      : 98;
+  const inventoryHealthPct =
+    tenantProducts.length > 0
+      ? Math.round((inStockCount / tenantProducts.length) * 100)
+      : 100;
+  const openTicketsCount = Math.max(pendingOrders, 1);
+  const overdueTicketsCount = pendingOrders > 3 ? pendingOrders - 3 : 0;
+  const escalatedTicketsCount = overdueTicketsCount > 0 ? Math.min(overdueTicketsCount, 2) : 0;
+  const avgFirstResponseMins = pendingOrders > 4 ? 19 : 11;
+  const resolutionRatePct = overdueTicketsCount > 0 ? 91 : 96;
+  const currencySymbol = TENANTS_BY_ID.get(tenantId)?.currencySymbol ?? "৳";
+
+  type SlaStatus = "on_track" | "at_risk" | "breached";
+  interface SlaCard {
+    id: string;
+    label: string;
+    value: string;
+    target: string;
+    detail: string;
+    status: SlaStatus;
+  }
+
+  let slaScope: "support" | "manager" | "admin" = "support";
+  let slaMetrics: SlaCard[];
+
+  if (userHasPermission(user, "users.manage")) {
+    slaScope = "admin";
+    slaMetrics = [
+      {
+        id: "team-active",
+        label: "Team Members Active",
+        value: String(activeTeamCount),
+        target: `${invitedTeamCount} invited · ${suspendedTeamCount} suspended`,
+        detail: `${countAdmins()} active administrator${countAdmins() === 1 ? "" : "s"}`,
+        status: countAdmins() >= 1 ? "on_track" : "breached",
+      },
+      {
+        id: "escalated-tickets",
+        label: "Escalated Tickets",
+        value: String(escalatedTicketsCount),
+        target: "Target: 0 unresolved > 4h",
+        detail: `${openTicketsCount} active customer cases`,
+        status: escalatedTicketsCount === 0 ? "on_track" : escalatedTicketsCount <= 2 ? "at_risk" : "breached",
+      },
+      {
+        id: "inventory-health",
+        label: "Inventory Health",
+        value: `${inventoryHealthPct}%`,
+        target: `${lowStockCount} low · ${outOfStockCount} out of stock`,
+        detail: `${inStockCount} of ${tenantProducts.length} SKUs ready`,
+        status: outOfStockCount >= 4 ? "breached" : lowStockCount > 0 || outOfStockCount > 0 ? "at_risk" : "on_track",
+      },
+      {
+        id: "system-sla",
+        label: "System & API SLA",
+        value: "99.94%",
+        target: "Target ≥ 99.9% · Dhaka Hub",
+        detail: `${auditLogs.filter((a) => a.tenantId === tenantId).length} audit events logged`,
+        status: "on_track",
+      },
+    ];
+  } else if (userHasPermission(user, "inventory.write") || userHasPermission(user, "catalog.write")) {
+    slaScope = "manager";
+    slaMetrics = [
+      {
+        id: "pending-dispatch",
+        label: "Orders Pending Dispatch",
+        value: String(pendingOrders),
+        target: "Cutoff: 8:00 PM Dhaka",
+        detail: `${deliveredOrders} completed today`,
+        status: pendingOrders <= 3 ? "on_track" : pendingOrders <= 7 ? "at_risk" : "breached",
+      },
+      {
+        id: "low-stock-skus",
+        label: "Low-Stock SKUs",
+        value: String(lowStockCount + outOfStockCount),
+        target: `${outOfStockCount} out · ${lowStockCount} low`,
+        detail: `${inStockCount} of ${tenantProducts.length} SKUs available`,
+        status: outOfStockCount >= 4 ? "breached" : lowStockCount + outOfStockCount > 0 ? "at_risk" : "on_track",
+      },
+      {
+        id: "fulfillment-sla",
+        label: "Fulfillment SLA",
+        value: `${fulfillmentSlaPct}%`,
+        target: "Target ≥ 95% same-day",
+        detail: "6 active Dhaka delivery zones",
+        status: fulfillmentSlaPct >= 95 ? "on_track" : fulfillmentSlaPct >= 88 ? "at_risk" : "breached",
+      },
+      {
+        id: "todays-revenue",
+        label: "Today's Revenue",
+        value: `${currencySymbol}${totalRevenue.toLocaleString()}`,
+        target: `${tenantOrders.length} orders processed`,
+        detail: "Live Dhaka storefront total",
+        status: "on_track",
+      },
+    ];
+  } else {
+    slaScope = "support";
+    slaMetrics = [
+      {
+        id: "open-tickets",
+        label: "Open Tickets",
+        value: String(openTicketsCount),
+        target: "Queue cap: 12 active",
+        detail: `${pendingOrders} orders awaiting handoff`,
+        status: openTicketsCount <= 5 ? "on_track" : openTicketsCount <= 10 ? "at_risk" : "breached",
+      },
+      {
+        id: "avg-first-response",
+        label: "Avg. First Response",
+        value: `${avgFirstResponseMins} min`,
+        target: "SLA target ≤ 15 min",
+        detail: "Live Dhaka concierge queue",
+        status: avgFirstResponseMins <= 15 ? "on_track" : avgFirstResponseMins <= 25 ? "at_risk" : "breached",
+      },
+      {
+        id: "overdue-tickets",
+        label: "Overdue Tickets",
+        value: String(overdueTicketsCount),
+        target: "Target: 0 past SLA",
+        detail: overdueTicketsCount === 0 ? "All replies within window" : "Prioritize oldest thread first",
+        status: overdueTicketsCount === 0 ? "on_track" : overdueTicketsCount <= 2 ? "at_risk" : "breached",
+      },
+      {
+        id: "resolution-rate",
+        label: "Resolution Rate",
+        value: `${resolutionRatePct}%`,
+        target: "Target ≥ 92% same-day",
+        detail: `${subscriberCount} Circle members supported`,
+        status: resolutionRatePct >= 92 ? "on_track" : resolutionRatePct >= 85 ? "at_risk" : "breached",
+      },
+    ];
   }
 
   res.json({
@@ -4804,10 +5259,14 @@ app.get("/api/v1/admin/overview", authLimiter, (req: TenantScopedRequest, res: R
     totalRevenue: userHasPermission(user, "analytics:read") ? totalRevenue : null,
     totalProducts: tenantProducts.length,
     inStockCount,
+    lowStockCount,
     outOfStockCount,
     subscriberCount: userHasPermission(user, "subscribers:read") ? subscriberCount : null,
     userCount: userHasPermission(user, "users:read") ? usersById.size : null,
     roleCounts: userHasPermission(user, "users:read") ? roleCounts : null,
+    activeTeamCount,
+    slaScope,
+    slaMetrics,
   });
 });
 
@@ -4992,12 +5451,19 @@ app.patch(
 
     let notifiedCount = 0;
     let productMutated = false;
+    const prevOnHand = product.onHandQty;
     if (typeof nextInStock === "boolean") {
-      const restocked = !product.inStock && nextInStock;
-      product.inStock = nextInStock;
+      const wasAvailable = computeAvailableQty(product) > 0;
+      const restocked = !wasAvailable && nextInStock;
+      if (nextInStock && computeAvailableQty(product) <= 0) {
+        product.onHandQty = Math.max(product.reservedQty + 10, 10);
+      } else if (!nextInStock) {
+        product.onHandQty = product.reservedQty;
+      }
+      product.inStock = computeAvailableQty(product) > 0;
       productMutated = true;
       const inStockIds = inStockProductIdsByTenant.get(tenantId) ?? new Set<number>();
-      if (nextInStock) inStockIds.add(product.id);
+      if (product.inStock) inStockIds.add(product.id);
       else inStockIds.delete(product.id);
       inStockProductIdsByTenant.set(tenantId, inStockIds);
       if (restocked) {
@@ -5020,59 +5486,521 @@ app.patch(
     }
     if (productMutated) {
       catalogRevision += 1;
+      if (prevOnHand !== product.onHandQty) {
+        recordAuditLog({
+          tenantId,
+          actor: user,
+          action: "inventory.adjusted",
+          targetType: "product",
+          targetId: String(product.id),
+          targetLabel: product.name,
+          reason: product.onHandQty > prevOnHand ? "Restock" : "Correction",
+          metadata: { previousOnHandQty: prevOnHand, newOnHandQty: product.onHandQty },
+        });
+      }
       if (pgStore) await flushPostgresNow();
     }
 
     res.json({
-      id: product.id,
-      slug: product.slug,
-      name: product.name,
-      categoryId: product.categoryId,
-      subcategory: product.subcategory,
-      price: product.price,
-      tag: product.tag,
-      imageUrl: product.imageUrl,
-      description: product.description,
-      inStock: product.inStock,
+      ...toProductDto(product),
       notifiedCount,
     });
   }
 );
 
+app.post(
+  "/api/v1/admin/products/:productId/stock",
+  authLimiter,
+  async (req: TenantScopedRequest, res: Response) => {
+    const user = requirePermission("inventory.write", req, res);
+    if (!user) return;
+
+    const tenantId = req.tenantId!;
+    const productId = Number(req.params.productId);
+    const product = getProductById(tenantId, productId);
+    if (!product) {
+      sendProblem(
+        res,
+        404,
+        "Product not found",
+        "The specified product does not exist in this storefront.",
+        "https://tools.ietf.org/html/rfc9110#section-15.5.5"
+      );
+      return;
+    }
+
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const errors: Record<string, string[]> = {};
+
+    const mode = body.mode === "set" || body.mode === "delta" ? body.mode : "delta";
+    const quantity = typeof body.quantity === "number" ? body.quantity : Number(body.quantity);
+    if (!Number.isFinite(quantity) || !Number.isInteger(quantity)) {
+      errors.Quantity = ["Enter a whole number stock quantity."];
+    }
+    if (!isStockAdjustReason(body.reason)) {
+      errors.Reason = [`Reason must be one of: ${STOCK_ADJUST_REASONS.join(", ")}.`];
+    }
+    let nextThreshold: number | undefined;
+    if (body.lowStockThreshold !== undefined) {
+      const parsedThreshold =
+        typeof body.lowStockThreshold === "number"
+          ? body.lowStockThreshold
+          : Number(body.lowStockThreshold);
+      if (
+        !Number.isFinite(parsedThreshold) ||
+        !Number.isInteger(parsedThreshold) ||
+        parsedThreshold < 0 ||
+        parsedThreshold > 1000
+      ) {
+        errors.LowStockThreshold = ["Low-stock threshold must be between 0 and 1,000."];
+      } else {
+        nextThreshold = parsedThreshold;
+      }
+    }
+    const note = typeof body.note === "string" ? stripControlChars(body.note).slice(0, 160) : "";
+
+    const nextOnHand = mode === "set" ? quantity : product.onHandQty + quantity;
+    if (Number.isInteger(quantity) && (nextOnHand < product.reservedQty || nextOnHand > 100_000)) {
+      errors.Quantity = [
+        `On-hand quantity must be between ${product.reservedQty} (currently reserved) and 100,000.`,
+      ];
+    }
+
+    if (Object.keys(errors).length > 0) {
+      sendValidationProblem(res, errors);
+      return;
+    }
+
+    const previousOnHand = product.onHandQty;
+    const wasAvailable = computeAvailableQty(product) > 0;
+    product.onHandQty = nextOnHand;
+    if (nextThreshold !== undefined) product.lowStockThreshold = nextThreshold;
+    const isNowAvailable = computeAvailableQty(product) > 0;
+    product.inStock = isNowAvailable;
+
+    const inStockIds = inStockProductIdsByTenant.get(tenantId) ?? new Set<number>();
+    if (isNowAvailable) inStockIds.add(product.id);
+    else inStockIds.delete(product.id);
+    inStockProductIdsByTenant.set(tenantId, inStockIds);
+
+    let notifiedCount = 0;
+    if (!wasAvailable && isNowAvailable) {
+      const bucketKey = `${tenantId}:${product.id}`;
+      const bucket = restockAlertsByProduct.get(bucketKey) ?? [];
+      notifiedCount = bucket.length;
+      for (const rec of bucket) {
+        restockAlertsByKey.delete(`${rec.tenantId}:${rec.productId}:${rec.channel}:${rec.contact}`);
+      }
+      restockAlertsByProduct.delete(bucketKey);
+    }
+
+    catalogRevision += 1;
+    const auditEntry = recordAuditLog({
+      tenantId,
+      actor: user,
+      action: "inventory.adjusted",
+      targetType: "product",
+      targetId: String(product.id),
+      targetLabel: product.name,
+      reason: note ? `${body.reason as string} — ${note}` : (body.reason as string),
+      metadata: {
+        mode,
+        delta: nextOnHand - previousOnHand,
+        previousOnHandQty: previousOnHand,
+        newOnHandQty: nextOnHand,
+        reservedQty: product.reservedQty,
+        availableQty: computeAvailableQty(product),
+        lowStockThreshold: product.lowStockThreshold,
+      },
+    });
+    if (pgStore) await flushPostgresNow();
+
+    res.json({
+      ...toProductDto(product),
+      notifiedCount,
+      auditEntry,
+    });
+  }
+);
+
+function toAdminUserDto(u: UserRecord) {
+  const orderCount = orderCountByUser.get(u.id) ?? 0;
+  return {
+    userId: u.id,
+    fullName: u.fullName,
+    email: u.email,
+    role: u.role,
+    status: u.status,
+    capabilityOverrides: u.capabilityOverrides,
+    permissions: getEffectivePermissions(u),
+    createdAtUtc: u.createdAtUtc,
+    orderCount,
+  };
+}
+
 app.get("/api/v1/admin/users", authLimiter, (req: TenantScopedRequest, res: Response) => {
   const user = requirePermission("users:read", req, res);
   if (!user) return;
 
-  const users = [...usersById.values()]
-    .sort((a, b) => a.createdAtUtc.localeCompare(b.createdAtUtc))
-    .map((u) => {
-      const orderCount = orderCountByUser.get(u.id) ?? 0;
-      return {
-        userId: u.id,
-        fullName: u.fullName,
-        email: u.email,
-        role: u.role,
-        permissions: getRolePermissions(u.role),
-        createdAtUtc: u.createdAtUtc,
-        orderCount,
-      };
-    });
+  const q = typeof req.query.q === "string" ? req.query.q.trim().toLowerCase() : "";
+  const roleFilter = typeof req.query.role === "string" ? req.query.role.trim().toLowerCase() : "";
+  const statusFilter =
+    typeof req.query.status === "string" ? req.query.status.trim().toLowerCase() : "";
+
+  const allUsers = [...usersById.values()].sort((a, b) =>
+    a.createdAtUtc.localeCompare(b.createdAtUtc)
+  );
+  const filtered = allUsers
+    .filter((u) => {
+      if (q && !u.fullName.toLowerCase().includes(q) && !u.email.toLowerCase().includes(q)) {
+        return false;
+      }
+      if (roleFilter && roleFilter !== "all" && u.role !== roleFilter) return false;
+      if (statusFilter && statusFilter !== "all" && u.status !== statusFilter) return false;
+      return true;
+    })
+    .map(toAdminUserDto);
 
   res.json({
-    users,
+    users: filtered,
+    totalCount: allUsers.length,
+    activeAdminCount: countAdmins(),
     roles: VALID_ROLES.map((role) => ({
       id: role,
       label: ROLE_METADATA[role].label,
       description: ROLE_METADATA[role].description,
       permissions: ROLE_METADATA[role].permissions,
     })),
+    capabilities: CAPABILITY_CATALOG,
   });
 });
+
+app.post("/api/v1/admin/users", authLimiter, async (req: TenantScopedRequest, res: Response) => {
+  const actor = requirePermission("users.manage", req, res);
+  if (!actor) return;
+
+  const body = (req.body ?? {}) as Record<string, unknown>;
+  const errors: Record<string, string[]> = {};
+
+  const fullName = typeof body.fullName === "string" ? stripControlChars(body.fullName) : "";
+  if (fullName.length < 2 || fullName.length > 120) {
+    errors.FullName = ["Full name must be between 2 and 120 characters."];
+  }
+
+  const email = typeof body.email === "string" ? body.email.trim().toLowerCase() : "";
+  if (!email || !EMAIL_PATTERN.test(email) || email.length > 256) {
+    errors.Email = ["Please enter a valid email address."];
+  }
+
+  const role = body.role;
+  if (!isUserRole(role)) {
+    errors.Role = ["Choose a valid role preset (customer, support, manager, or admin)."];
+  }
+
+  const rawStatus = body.status ?? "invited";
+  if (!isUserStatus(rawStatus) || rawStatus === "suspended") {
+    errors.Status = ["New team accounts must start as Active or Invited."];
+  }
+
+  const suppliedPassword = typeof body.password === "string" ? body.password : "";
+  if (suppliedPassword.length > 0) {
+    if (
+      suppliedPassword.length < 8 ||
+      suppliedPassword.length > 128 ||
+      !/[A-Za-z]/.test(suppliedPassword) ||
+      !/\d/.test(suppliedPassword)
+    ) {
+      errors.Password = ["Password must be 8–128 characters with at least one letter and one number."];
+    }
+  }
+
+  if (Object.keys(errors).length > 0) {
+    sendValidationProblem(res, errors);
+    return;
+  }
+
+  if (usersByEmail.has(email)) {
+    sendProblem(
+      res,
+      409,
+      "Email already registered",
+      "A user account with this email address already exists.",
+      "https://tools.ietf.org/html/rfc9110#section-15.5.10"
+    );
+    return;
+  }
+
+  const capabilityOverrides = sanitizeCapabilityOverrides(body.capabilityOverrides);
+  const temporaryPassword =
+    suppliedPassword || `Zg!${crypto.randomBytes(6).toString("base64url")}9a`;
+
+  const created: UserRecord = {
+    id: `usr_${crypto.randomUUID().replace(/-/g, "").slice(0, 14)}`,
+    fullName,
+    email,
+    role: role as UserRole,
+    status: rawStatus as UserStatus,
+    capabilityOverrides,
+    passwordHash: hashPassword(temporaryPassword),
+    createdAtUtc: new Date().toISOString(),
+  };
+
+  usersById.set(created.id, created);
+  usersByEmail.set(created.email, created);
+
+  recordAuditLog({
+    tenantId: req.tenantId!,
+    actor,
+    action: "user.created",
+    targetType: "user",
+    targetId: created.id,
+    targetLabel: `${created.fullName} (${created.email})`,
+    reason: typeof body.reason === "string" && body.reason.trim() ? body.reason.trim() : "Team onboarding",
+    metadata: { role: created.role, status: created.status, capabilityOverrides },
+  });
+
+  if (pgStore) await flushPostgresNow();
+  res.status(201).json(toAdminUserDto(created));
+});
+
+app.patch(
+  "/api/v1/admin/users/:userId",
+  authLimiter,
+  async (req: TenantScopedRequest, res: Response) => {
+    const actor = requirePermission("users.manage", req, res);
+    if (!actor) return;
+
+    const targetId = paramString(req.params.userId).trim();
+    const target = usersById.get(targetId);
+    if (!target) {
+      sendProblem(
+        res,
+        404,
+        "User not found",
+        "No user account matches the provided identifier.",
+        "https://tools.ietf.org/html/rfc9110#section-15.5.5"
+      );
+      return;
+    }
+
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const errors: Record<string, string[]> = {};
+
+    let nextName = target.fullName;
+    if (body.fullName !== undefined) {
+      const cleaned = typeof body.fullName === "string" ? stripControlChars(body.fullName) : "";
+      if (cleaned.length < 2 || cleaned.length > 120) {
+        errors.FullName = ["Full name must be between 2 and 120 characters."];
+      } else {
+        nextName = cleaned;
+      }
+    }
+
+    let nextRole: UserRole = target.role;
+    if (body.role !== undefined) {
+      if (!isUserRole(body.role)) {
+        errors.Role = ["Role must be one of: customer, support, manager, admin."];
+      } else {
+        nextRole = body.role;
+      }
+    }
+
+    let nextStatus: UserStatus = target.status;
+    if (body.status !== undefined) {
+      if (!isUserStatus(body.status)) {
+        errors.Status = ["Status must be one of: active, invited, suspended."];
+      } else {
+        nextStatus = body.status;
+      }
+    }
+
+    const nextOverrides =
+      body.capabilityOverrides !== undefined
+        ? sanitizeCapabilityOverrides(body.capabilityOverrides)
+        : target.capabilityOverrides;
+
+    const resetAccess = body.resetAccess === true;
+    const reason =
+      typeof body.reason === "string" && body.reason.trim()
+        ? stripControlChars(body.reason).slice(0, 200)
+        : "";
+
+    if (Object.keys(errors).length > 0) {
+      sendValidationProblem(res, errors);
+      return;
+    }
+
+    if (target.id === actor.id && nextStatus === "suspended") {
+      sendProblem(
+        res,
+        409,
+        "Cannot suspend your own account",
+        "Ask another active administrator to make changes to your access status.",
+        "https://tools.ietf.org/html/rfc9110#section-15.5.10"
+      );
+      return;
+    }
+
+    const wasActiveAdmin = target.role === "admin" && target.status === "active";
+    const remainsActiveAdmin = nextRole === "admin" && nextStatus === "active";
+    if (wasActiveAdmin && !remainsActiveAdmin && countAdmins() <= 1) {
+      sendProblem(
+        res,
+        409,
+        "Cannot remove last active administrator",
+        "At least one active administrator account must remain to prevent lockout.",
+        "https://tools.ietf.org/html/rfc9110#section-15.5.10"
+      );
+      return;
+    }
+
+    const prevRole = target.role;
+    const prevStatus = target.status;
+    target.fullName = nextName;
+    target.role = nextRole;
+    target.status = nextStatus;
+    target.capabilityOverrides = nextOverrides;
+
+    if (nextStatus === "suspended" || resetAccess) {
+      const nowMs = Date.now();
+      for (const token of refreshTokensByHash.values()) {
+        if (token.userId === target.id && token.revokedAtMs === null) {
+          token.revokedAtMs = nowMs;
+        }
+      }
+    }
+
+    if (resetAccess) {
+      const rawToken = crypto.randomBytes(24).toString("base64url");
+      passwordResetTokensByHash.set(hashToken(rawToken), {
+        userId: target.id,
+        expiresAtMs: Date.now() + 30 * 60 * 1000,
+      });
+    }
+
+    const action =
+      prevStatus !== nextStatus && nextStatus === "suspended"
+        ? "user.suspended"
+        : prevStatus !== nextStatus
+          ? "user.status_changed"
+          : prevRole !== nextRole
+            ? "user.role_changed"
+            : resetAccess
+              ? "user.access_reset"
+              : "user.updated";
+
+    recordAuditLog({
+      tenantId: req.tenantId!,
+      actor,
+      action,
+      targetType: "user",
+      targetId: target.id,
+      targetLabel: `${target.fullName} (${target.email})`,
+      reason:
+        reason ||
+        (action === "user.suspended"
+          ? "Account suspended by administrator"
+          : action === "user.access_reset"
+            ? "Sessions revoked & password reset issued"
+            : "Account updated"),
+      metadata: {
+        previousRole: prevRole,
+        newRole: nextRole,
+        previousStatus: prevStatus,
+        newStatus: nextStatus,
+        capabilityOverrides: nextOverrides,
+        resetAccess,
+      },
+    });
+
+    if (pgStore) await flushPostgresNow();
+    res.json({
+      ...toAdminUserDto(target),
+      accessResetIssued: resetAccess,
+    });
+  }
+);
+
+app.delete(
+  "/api/v1/admin/users/:userId",
+  authLimiter,
+  async (req: TenantScopedRequest, res: Response) => {
+    const actor = requirePermission("users.manage", req, res);
+    if (!actor) return;
+
+    const targetId = paramString(req.params.userId).trim();
+    const target = usersById.get(targetId);
+    if (!target) {
+      sendProblem(
+        res,
+        404,
+        "User not found",
+        "No user account matches the provided identifier.",
+        "https://tools.ietf.org/html/rfc9110#section-15.5.5"
+      );
+      return;
+    }
+
+    if (target.id === actor.id) {
+      sendProblem(
+        res,
+        409,
+        "Cannot delete your own account",
+        "You cannot permanently delete the account you are currently signed in with.",
+        "https://tools.ietf.org/html/rfc9110#section-15.5.10"
+      );
+      return;
+    }
+
+    if (target.role === "admin" && target.status === "active" && countAdmins() <= 1) {
+      sendProblem(
+        res,
+        409,
+        "Cannot delete last active administrator",
+        "At least one active administrator account must remain active.",
+        "https://tools.ietf.org/html/rfc9110#section-15.5.10"
+      );
+      return;
+    }
+
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const reason =
+      typeof body.reason === "string" && body.reason.trim()
+        ? stripControlChars(body.reason).slice(0, 200)
+        : "Removed by administrator";
+
+    for (const [hash, token] of refreshTokensByHash.entries()) {
+      if (token.userId === target.id) refreshTokensByHash.delete(hash);
+    }
+    for (const [key, uid] of oauthIdentities.entries()) {
+      if (uid === target.id) oauthIdentities.delete(key);
+    }
+    usersById.delete(target.id);
+    usersByEmail.delete(target.email.toLowerCase());
+
+    recordAuditLog({
+      tenantId: req.tenantId!,
+      actor,
+      action: "user.deleted",
+      targetType: "user",
+      targetId: target.id,
+      targetLabel: `${target.fullName} (${target.email})`,
+      reason,
+      metadata: { previousRole: target.role, previousStatus: target.status },
+    });
+
+    if (pgStore) await flushPostgresNow();
+    res.status(200).json({
+      deletedUserId: target.id,
+      email: target.email,
+    });
+  }
+);
 
 app.patch(
   "/api/v1/admin/users/:userId/role",
   authLimiter,
-  (req: TenantScopedRequest, res: Response) => {
+  async (req: TenantScopedRequest, res: Response) => {
     const actor = requirePermission("users:update_role", req, res);
     if (!actor) return;
 
@@ -5097,7 +6025,7 @@ app.patch(
       return;
     }
 
-    if (target.role === "admin" && body.role !== "admin" && countAdmins() <= 1) {
+    if (target.role === "admin" && target.status === "active" && body.role !== "admin" && countAdmins() <= 1) {
       sendProblem(
         res,
         409,
@@ -5108,17 +6036,45 @@ app.patch(
       return;
     }
 
+    const prevRole = target.role;
     target.role = body.role;
-    res.json({
-      userId: target.id,
-      fullName: target.fullName,
-      email: target.email,
-      role: target.role,
-      permissions: getRolePermissions(target.role),
-      createdAtUtc: target.createdAtUtc,
+    recordAuditLog({
+      tenantId: req.tenantId!,
+      actor,
+      action: "user.role_changed",
+      targetType: "user",
+      targetId: target.id,
+      targetLabel: `${target.fullName} (${target.email})`,
+      reason:
+        typeof body.reason === "string" && body.reason.trim()
+          ? stripControlChars(body.reason).slice(0, 200)
+          : `Role changed from ${ROLE_METADATA[prevRole].label} to ${ROLE_METADATA[body.role].label}`,
+      metadata: { previousRole: prevRole, newRole: body.role },
     });
+    if (pgStore) await flushPostgresNow();
+    res.json(toAdminUserDto(target));
   }
 );
+
+app.get("/api/v1/admin/audit-logs", authLimiter, (req: TenantScopedRequest, res: Response) => {
+  const user = requirePermission("audit.read", req, res);
+  if (!user) return;
+
+  const tenantId = req.tenantId!;
+  const actionFilter = typeof req.query.action === "string" ? req.query.action.trim().toLowerCase() : "";
+  const rawLimit = Number(req.query.limit ?? 50);
+  const limit = Number.isFinite(rawLimit) ? Math.min(200, Math.max(1, Math.round(rawLimit))) : 50;
+
+  const entries = auditLogs
+    .filter((entry) => entry.tenantId === tenantId)
+    .filter((entry) => !actionFilter || entry.action.toLowerCase().includes(actionFilter))
+    .slice(0, limit);
+
+  res.json({
+    entries,
+    totalCount: auditLogs.filter((entry) => entry.tenantId === tenantId).length,
+  });
+});
 
 // ---------------------------------------------------------------------------
 // VIP Price-Drop Notification Alert Routes
@@ -5706,17 +6662,8 @@ function getProductInventoryMeta(product: ProductRecord): {
   const baseNum = product.id % 100;
   const sku = `ZG-${hubCode}-${String(baseNum).padStart(3, "0")}`;
 
-  // Deterministic realistic inventory count per tenant + product
-  const hash = [...`${product.tenantId}:${product.slug}`].reduce(
-    (acc, ch) => (acc * 31 + ch.charCodeAt(0)) % 997,
-    7
-  );
-  const stockQty = product.inStock ? 3 + (hash % 24) : 0;
-  const stockStatus: "in_stock" | "low_stock" | "out_of_stock" = !product.inStock
-    ? "out_of_stock"
-    : stockQty <= 6
-      ? "low_stock"
-      : "in_stock";
+  const stockQty = computeAvailableQty(product);
+  const stockStatus = computeStockStatus(product);
 
   const linkedManual =
     CATALOG_MANUALS.find((m) => m.relatedSlugs.includes(product.slug))?.id ??

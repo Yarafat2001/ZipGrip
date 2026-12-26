@@ -9,7 +9,7 @@ import {
   type ReactNode,
 } from "react";
 import { logoutUser, refreshSession, type AuthSessionDto } from "@/lib/api/client";
-import type { Permission, UserRole } from "@/lib/api/admin";
+import { matchesPermission, type Permission, type UserRole, type UserStatus } from "@/lib/api/admin";
 import { ApiProblemError } from "@/lib/api/problemDetails";
 import { useTenant } from "@/features/tenant/TenantContext";
 import { useNotifications } from "@/features/notifications/NotificationContext";
@@ -18,7 +18,9 @@ const AUTH_PROFILE_KEY = "zipgrip_auth_session";
 
 type SessionWithRole = AuthSessionDto & {
   role?: UserRole;
+  status?: UserStatus;
   permissions?: Permission[];
+  capabilityOverrides?: Permission[];
 };
 
 const VALID_ROLES = new Set<UserRole>(["customer", "support", "manager", "admin"]);
@@ -104,7 +106,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const getAccessToken = useCallback(() => accessTokenRef.current, []);
 
   const hasPermission = useCallback(
-    (permission: Permission) => Boolean(user?.permissions.includes(permission)),
+    (permission: Permission) => (user ? matchesPermission(user.permissions, permission) : false),
     [user]
   );
 
@@ -154,7 +156,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         applySession({ ...session, tenantId });
       } catch (err) {
         if (cancelled || versionRef.current !== version) return;
-        if (err instanceof ApiProblemError && err.status === 401) {
+        if (err instanceof ApiProblemError && (err.status === 401 || err.status === 403)) {
           clearLocalSession();
         } else {
           setUser((prev) => (prev ? { ...prev, tenantId } : prev));

@@ -31,13 +31,20 @@ public sealed class JwtTokenService(IOptions<JwtOptions> options)
         var now = DateTime.UtcNow;
         var expires = now.AddMinutes(Math.Clamp(_options.AccessTokenMinutes, 1, 240));
 
-        var claims = new[]
+        var claims = new List<Claim>
         {
-            new Claim(JwtRegisteredClaimNames.Sub, user.Id),
-            new Claim(JwtRegisteredClaimNames.Email, user.Email),
-            new Claim(JwtRegisteredClaimNames.Name, user.FullName),
-            new Claim(JwtRegisteredClaimNames.Jti, Guid.NewGuid().ToString("N"))
+            new(JwtRegisteredClaimNames.Sub, user.Id),
+            new(JwtRegisteredClaimNames.Email, user.Email),
+            new(JwtRegisteredClaimNames.Name, user.FullName),
+            new("role", user.Role),
+            new("status", user.Status),
+            new(JwtRegisteredClaimNames.Jti, Guid.NewGuid().ToString("N"))
         };
+
+        foreach (var cap in Capabilities.GetEffectiveCapabilities(user))
+        {
+            claims.Add(new Claim(Capabilities.ClaimType, cap));
+        }
 
         var key = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(_options.SigningKey));
         var credentials = new SigningCredentials(key, SecurityAlgorithms.HmacSha256);

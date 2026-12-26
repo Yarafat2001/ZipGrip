@@ -14,11 +14,20 @@ public sealed record AuthSessionDto(
     string UserId,
     string FullName,
     string Email,
+    string Role,
+    string Status,
+    string[] Permissions,
     string TenantId,
     string AccessToken,
     DateTime AccessTokenExpiresAtUtc);
 
-public sealed record UserProfileDto(string UserId, string FullName, string Email);
+public sealed record UserProfileDto(
+    string UserId,
+    string FullName,
+    string Email,
+    string Role,
+    string Status,
+    string[] Permissions);
 
 /// <summary>
 /// Issues short-lived JWT access tokens and rotating, hashed refresh tokens stored in an
@@ -54,6 +63,9 @@ public sealed class AuthSessionService(
             user.Id,
             user.FullName,
             user.Email,
+            user.Role,
+            user.Status,
+            Capabilities.GetEffectiveCapabilities(user),
             tenantId,
             accessToken.Token,
             accessToken.ExpiresAtUtc);
@@ -72,7 +84,10 @@ public sealed class AuthSessionService(
             .Include(t => t.User)
             .FirstOrDefaultAsync(t => t.TokenHash == tokenHash, cancellationToken);
 
-        if (stored?.User is null || stored.RevokedAtUtc is not null || stored.ExpiresAtUtc <= now)
+        if (stored?.User is null ||
+            stored.RevokedAtUtc is not null ||
+            stored.ExpiresAtUtc <= now ||
+            string.Equals(stored.User.Status, "suspended", StringComparison.OrdinalIgnoreCase))
         {
             return null;
         }
@@ -99,6 +114,9 @@ public sealed class AuthSessionService(
             stored.User.Id,
             stored.User.FullName,
             stored.User.Email,
+            stored.User.Role,
+            stored.User.Status,
+            Capabilities.GetEffectiveCapabilities(stored.User),
             tenantId,
             accessToken.Token,
             accessToken.ExpiresAtUtc);

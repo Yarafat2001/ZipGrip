@@ -62,6 +62,24 @@ export interface PgProductRecord {
   imageUrl: string;
   description: string;
   inStock: boolean;
+  onHandQty: number;
+  reservedQty: number;
+  lowStockThreshold: number;
+}
+
+export interface PgAuditLogRecord {
+  id: string;
+  tenantId: string;
+  actorId: string;
+  actorName: string;
+  actorRole: string;
+  targetType: "user" | "product" | "order" | "zone" | "system";
+  targetId: string;
+  targetLabel: string;
+  action: string;
+  reason: string;
+  metadata: Record<string, unknown>;
+  createdAtUtc: string;
 }
 
 export interface PgBundleRecord {
@@ -86,6 +104,8 @@ export interface PgStateSnapshot {
     fullName: string;
     email: string;
     role: "customer" | "support" | "manager" | "admin";
+    status?: "active" | "invited" | "suspended";
+    capabilityOverrides?: string[];
     passwordHash: string;
     createdAtUtc: string;
   }>;
@@ -202,6 +222,7 @@ export interface PgStateSnapshot {
       },
     ]
   >;
+  auditLogs?: PgAuditLogRecord[];
 }
 
 export interface HydratedPgState {
@@ -226,6 +247,9 @@ export interface HydratedPgState {
     price: number;
     tag: string;
     inStock: boolean;
+    onHandQty?: number;
+    reservedQty?: number;
+    lowStockThreshold?: number;
   }>;
   hubOverrides: Array<{
     tenantId: string;
@@ -233,6 +257,7 @@ export interface HydratedPgState {
     active: boolean;
     deliveryFee: number;
   }>;
+  auditLogs: PgAuditLogRecord[];
 }
 
 export type PostgresDriverMode = "pg-pool" | "pglite-disk" | "pglite-memory" | "disabled";
@@ -534,7 +559,8 @@ export class PostgresStore {
        UNION ALL SELECT 'order_items', COUNT(*)::text FROM order_items
        UNION ALL SELECT 'reviews', COUNT(*)::text FROM reviews
        UNION ALL SELECT 'carts', COUNT(*)::text FROM carts
-       UNION ALL SELECT 'idempotency_keys', COUNT(*)::text FROM idempotency_keys`
+       UNION ALL SELECT 'idempotency_keys', COUNT(*)::text FROM idempotency_keys
+       UNION ALL SELECT 'audit_logs', COUNT(*)::text FROM audit_logs`
     );
 
     const rowCounts: Record<string, number> = {};
@@ -588,22 +614,32 @@ export class PostgresStore {
       restockAlertsRes,
       subscribersRes,
       idempotencyRes,
+      auditLogsRes,
     ] = await Promise.all([
       this.query<{ id: string }>("SELECT id FROM tenants"),
       this.query<{ tenant_id: string; id: string; active: boolean; delivery_fee: number }>(
         "SELECT tenant_id, id, active, delivery_fee FROM delivery_zones"
       ),
-      this.query<{ id: number; tenant_id: string; price: number; tag: string; in_stock: boolean }>(
-        "SELECT id, tenant_id, price, tag, in_stock FROM products"
-      ),
+      this.query<{
+        id: number;
+        tenant_id: string;
+        price: number;
+        tag: string;
+        in_stock: boolean;
+        on_hand_qty: number;
+        reserved_qty: number;
+        low_stock_threshold: number;
+      }>("SELECT id, tenant_id, price, tag, in_stock, on_hand_qty, reserved_qty, low_stock_threshold FROM products"),
       this.query<{
         id: string;
         full_name: string;
         email: string;
         role: "customer" | "support" | "manager" | "admin";
+        status: "active" | "invited" | "suspended";
+        capability_overrides: string[] | null;
         password_hash: string;
         created_at: string | Date;
-      }>("SELECT id, full_name, email, role, password_hash, created_at FROM users"),
+      }>("SELECT id, full_name, email, role, status, capability_overrides, password_hash, created_at FROM users"),
       this.query<{ identity_key: string; user_id: string }>(
         "SELECT identity_key, user_id FROM oauth_identities"
       ),
@@ -710,6 +746,20 @@ export class PostgresStore {
         location: string | null;
         created_at_ms: string | number;
       }>("SELECT * FROM idempotency_keys"),
+      this.query<{
+        id: string;
+        tenant_id: string;
+        actor_id: string;
+        actor_name: string;
+        actor_role: string;
+        target_type: "user" | "product" | "order" | "zone" | "system";
+        target_id: string;
+        target_label: string;
+        action: string;
+        reason: string;
+        metadata: Record<string, unknown> | null;
+        created_at: string | Date;
+      }>("SELECT * FROM audit_logs ORDER BY created_at DESC LIMIT 500"),
     ]);
 
     const itemsByOrder = new Map<string, PgStateSnapshot["orders"][number]["items"]>();
@@ -761,6 +811,8 @@ export class PostgresStore {
         fullName: u.full_name,
         email: u.email,
         role: u.role,
+        status: u.status ?? "active",
+        capabilityOverrides: Array.isArray(u.capability_overrides) ? u.capability_overrides : [],
         passwordHash: u.password_hash,
         createdAtUtc: toIso(u.created_at),
       })),
@@ -865,12 +917,29 @@ export class PostgresStore {
         price: p.price,
         tag: p.tag,
         inStock: p.in_stock,
+        onHandQty: p.on_hand_qty,
+        reservedQty: p.reserved_qty,
+        lowStockThreshold: p.low_stock_threshold,
       })),
       hubOverrides: zonesRes.rows.map((z) => ({
         tenantId: z.tenant_id,
         zoneId: z.id,
         active: z.active,
         deliveryFee: z.delivery_fee,
+      })),
+      auditLogs: auditLogsRes.rows.map((a) => ({
+        id: a.id,
+        tenantId: a.tenant_id,
+        actorId: a.actor_id,
+        actorName: a.actor_name,
+        actorRole: a.actor_role,
+        targetType: a.target_type,
+        targetId: a.target_id,
+        targetLabel: a.target_label,
+        action: a.action,
+        reason: a.reason,
+        metadata: a.metadata ?? {},
+        createdAtUtc: toIso(a.created_at),
       })),
     };
   }
@@ -970,11 +1039,11 @@ export class PostgresStore {
         `
       );
 
-      // 3. Products
+      // 3. Products (with live inventory quantities)
       await bulkUpsert(
         tx,
         snapshot.products,
-        11,
+        14,
         (p) => [
           p.tenantId,
           p.id,
@@ -987,16 +1056,23 @@ export class PostgresStore {
           p.imageUrl,
           p.description,
           p.inStock,
+          p.onHandQty,
+          p.reservedQty,
+          p.lowStockThreshold,
         ],
         (placeholders) => `
           INSERT INTO products (
             tenant_id, id, slug, name, category_id, subcategory,
-            price, tag, image_url, description, in_stock
+            price, tag, image_url, description, in_stock,
+            on_hand_qty, reserved_qty, low_stock_threshold
           ) VALUES ${placeholders}
           ON CONFLICT (tenant_id, id) DO UPDATE SET
             price = EXCLUDED.price,
             tag = EXCLUDED.tag,
             in_stock = EXCLUDED.in_stock,
+            on_hand_qty = EXCLUDED.on_hand_qty,
+            reserved_qty = EXCLUDED.reserved_qty,
+            low_stock_threshold = EXCLUDED.low_stock_threshold,
             updated_at = NOW()
         `
       );
@@ -1029,21 +1105,40 @@ export class PostgresStore {
         `
       );
 
-      // 5. Users
+      // 5. Users (upsert + prune deleted accounts)
       await bulkUpsert(
         tx,
         snapshot.users,
-        6,
-        (u) => [u.id, u.fullName, u.email, u.role, u.passwordHash, u.createdAtUtc],
+        8,
+        (u) => [
+          u.id,
+          u.fullName,
+          u.email,
+          u.role,
+          u.status ?? "active",
+          u.capabilityOverrides ?? [],
+          u.passwordHash,
+          u.createdAtUtc,
+        ],
         (placeholders) => `
-          INSERT INTO users (id, full_name, email, role, password_hash, created_at)
+          INSERT INTO users (
+            id, full_name, email, role, status, capability_overrides, password_hash, created_at
+          )
           VALUES ${placeholders}
           ON CONFLICT (id) DO UPDATE SET
             full_name = EXCLUDED.full_name,
             email = EXCLUDED.email,
             role = EXCLUDED.role,
+            status = EXCLUDED.status,
+            capability_overrides = EXCLUDED.capability_overrides,
             password_hash = EXCLUDED.password_hash
         `
+      );
+      await pruneRemovedKeys(
+        tx,
+        "users",
+        "id",
+        snapshot.users.map((u) => u.id)
       );
 
       // 6. OAuth identities
@@ -1367,6 +1462,33 @@ export class PostgresStore {
         "idempotency_keys",
         "store_key",
         completeIdempotency.map(([k]) => k)
+      );
+
+      // 17. Append-only AuditLog entries (never pruned)
+      await bulkUpsert(
+        tx,
+        snapshot.auditLogs ?? [],
+        11,
+        (a) => [
+          a.id,
+          a.tenantId,
+          a.actorId,
+          a.actorName,
+          a.actorRole,
+          a.targetType,
+          a.targetId,
+          a.targetLabel,
+          a.action,
+          a.reason,
+          JSON.stringify(a.metadata ?? {}),
+        ],
+        (placeholders) => `
+          INSERT INTO audit_logs (
+            id, tenant_id, actor_id, actor_name, actor_role,
+            target_type, target_id, target_label, action, reason, metadata
+          ) VALUES ${placeholders}
+          ON CONFLICT (id) DO NOTHING
+        `
       );
     });
   }

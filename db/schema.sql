@@ -323,3 +323,52 @@ CREATE INDEX IF NOT EXISTS idx_idempotency_keys_created
 INSERT INTO schema_migrations (version, description)
 VALUES ('001_initial_postgresql_schema', 'Normalized ZipGrip multi-tenant schema with Dhaka special zones, indexes, and idempotency')
 ON CONFLICT (version) DO NOTHING;
+
+-- ============================================================================
+-- Migration 002: Granular RBAC capabilities, user lifecycle status,
+-- live stock quantities (OnHand/Reserved/LowStockThreshold), and AuditLog.
+-- ============================================================================
+
+ALTER TABLE products
+  ADD COLUMN IF NOT EXISTS on_hand_qty INTEGER NOT NULL DEFAULT 24 CHECK (on_hand_qty >= 0);
+
+ALTER TABLE products
+  ADD COLUMN IF NOT EXISTS reserved_qty INTEGER NOT NULL DEFAULT 0 CHECK (reserved_qty >= 0);
+
+ALTER TABLE products
+  ADD COLUMN IF NOT EXISTS low_stock_threshold INTEGER NOT NULL DEFAULT 6 CHECK (low_stock_threshold >= 0);
+
+ALTER TABLE users
+  ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'invited', 'suspended'));
+
+ALTER TABLE users
+  ADD COLUMN IF NOT EXISTS capability_overrides TEXT[] NOT NULL DEFAULT ARRAY[]::TEXT[];
+
+CREATE INDEX IF NOT EXISTS idx_users_status
+  ON users (status, role);
+
+-- 19. Append-only operational AuditLog (role changes, suspensions, deletions, stock adjustments)
+CREATE TABLE IF NOT EXISTS audit_logs (
+  id TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  actor_id TEXT NOT NULL,
+  actor_name TEXT NOT NULL,
+  actor_role TEXT NOT NULL,
+  target_type TEXT NOT NULL CHECK (target_type IN ('user', 'product', 'order', 'zone', 'system')),
+  target_id TEXT NOT NULL,
+  target_label TEXT NOT NULL,
+  action TEXT NOT NULL,
+  reason TEXT NOT NULL DEFAULT '',
+  metadata JSONB NOT NULL DEFAULT '{}'::jsonb,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_audit_logs_tenant_created_desc
+  ON audit_logs (tenant_id, created_at DESC);
+
+CREATE INDEX IF NOT EXISTS idx_audit_logs_target
+  ON audit_logs (tenant_id, target_type, target_id);
+
+INSERT INTO schema_migrations (version, description)
+VALUES ('002_rbac_inventory_audit', 'Granular RBAC capabilities, user status, stock quantities, and append-only audit log')
+ON CONFLICT (version) DO NOTHING;

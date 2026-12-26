@@ -92,14 +92,47 @@ public static class SeedData
                 Badge = "Save 13%"
             });
 
-        db.Users.Add(new User
-        {
-            Id = "usr_amina",
-            FullName = "Amina Rahman",
-            Email = DemoEmail,
-            PasswordHash = passwordHasher.Hash(DemoPassword),
-            CreatedAtUtc = DateTime.UtcNow
-        });
+        db.Users.AddRange(
+            new User
+            {
+                Id = "usr_amina",
+                FullName = "Amina Rahman",
+                Email = DemoEmail,
+                Role = "customer",
+                Status = "active",
+                PasswordHash = passwordHasher.Hash(DemoPassword),
+                CreatedAtUtc = DateTime.UtcNow
+            },
+            new User
+            {
+                Id = "usr_support_demo",
+                FullName = "Nadia Karim",
+                Email = "support@zipgrip.com",
+                Role = "support",
+                Status = "active",
+                PasswordHash = passwordHasher.Hash(DemoPassword),
+                CreatedAtUtc = DateTime.UtcNow
+            },
+            new User
+            {
+                Id = "usr_manager_demo",
+                FullName = "Tariq Hasan",
+                Email = "manager@zipgrip.com",
+                Role = "manager",
+                Status = "active",
+                PasswordHash = passwordHasher.Hash(DemoPassword),
+                CreatedAtUtc = DateTime.UtcNow
+            },
+            new User
+            {
+                Id = "usr_admin_demo",
+                FullName = "Farhan Ahmed",
+                Email = "admin@zipgrip.com",
+                Role = "admin",
+                Status = "active",
+                PasswordHash = passwordHasher.Hash(DemoPassword),
+                CreatedAtUtc = DateTime.UtcNow
+            });
 
         await db.SaveChangesAsync(cancellationToken);
     }
@@ -152,9 +185,26 @@ public static class SeedData
                 "Festive woven hamper curated with gourmet treats, tea and home fragrance accents.")
         ];
 
+        var outOfStockSlugs = new HashSet<string>(StringComparer.Ordinal)
+        {
+            "mulberry-silk-scarf",
+            "washed-linen-table-runner"
+        };
+        var lowStockSlugs = new HashSet<string>(StringComparer.Ordinal)
+        {
+            "hydrating-face-serum",
+            "ceramic-serving-bowl",
+            "luxury-gift-box"
+        };
+
         for (var i = 0; i < rows.Length; i++)
         {
             var row = rows[i];
+            var isOut = outOfStockSlugs.Contains(row.Slug);
+            var isLow = lowStockSlugs.Contains(row.Slug);
+            var onHand = isOut ? 0 : isLow ? 5 : 16 + (i % 14);
+            var reserved = isOut ? 0 : isLow ? 1 : i % 3;
+            const int threshold = 6;
             yield return new Product
             {
                 Id = idOffset + i + 1,
@@ -167,7 +217,10 @@ public static class SeedData
                 Tag = row.Tag,
                 ImageUrl = $"/assets/products/{row.Slug}.webp",
                 Description = row.Description,
-                InStock = true
+                InStock = onHand - reserved > 0,
+                OnHandQty = onHand,
+                ReservedQty = reserved,
+                LowStockThreshold = threshold
             };
         }
     }

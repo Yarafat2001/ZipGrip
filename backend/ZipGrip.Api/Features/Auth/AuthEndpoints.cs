@@ -136,6 +136,21 @@ public sealed class AuthEndpoints : IEndpoint
                 type: "https://tools.ietf.org/html/rfc9110#section-15.5.2");
         }
 
+        if (string.Equals(user.Status, "suspended", StringComparison.OrdinalIgnoreCase))
+        {
+            return TypedResults.Problem(
+                title: "Account suspended",
+                detail: "This account has been suspended. Please contact a store administrator.",
+                statusCode: StatusCodes.Status403Forbidden,
+                type: "https://tools.ietf.org/html/rfc9110#section-15.5.4");
+        }
+
+        if (string.Equals(user.Status, "invited", StringComparison.OrdinalIgnoreCase))
+        {
+            user.Status = "active";
+            await db.SaveChangesAsync(cancellationToken);
+        }
+
         var session = await sessions.IssueAsync(user, tenantContext.TenantId, httpContext, cancellationToken);
         return TypedResults.Ok(session);
     }
@@ -190,6 +205,12 @@ public sealed class AuthEndpoints : IEndpoint
                 detail: "The authenticated account no longer exists.",
                 statusCode: StatusCodes.Status401Unauthorized,
                 type: "https://tools.ietf.org/html/rfc9110#section-15.5.2")
-            : TypedResults.Ok(new UserProfileDto(user.Id, user.FullName, user.Email));
+            : TypedResults.Ok(new UserProfileDto(
+                user.Id,
+                user.FullName,
+                user.Email,
+                user.Role,
+                user.Status,
+                Capabilities.GetEffectiveCapabilities(user)));
     }
 }

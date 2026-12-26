@@ -122,7 +122,7 @@ export function ProfileModal() {
                 >
                   <Link to="/admin">
                     <ShieldCheck className="h-3.5 w-3.5" strokeWidth={1.85} aria-hidden="true" />
-                    Operations console
+                    Operations Hub
                   </Link>
                 </Button>
 

@@ -22,6 +22,7 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options, ITenant
     public DbSet<RefreshToken> RefreshTokens => Set<RefreshToken>();
     public DbSet<Order> Orders => Set<Order>();
     public DbSet<OrderItem> OrderItems => Set<OrderItem>();
+    public DbSet<AuditLog> AuditLogs => Set<AuditLog>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -104,8 +105,31 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options, ITenant
             entity.Property(u => u.Id).HasMaxLength(64);
             entity.Property(u => u.FullName).HasMaxLength(120).IsRequired();
             entity.Property(u => u.Email).HasMaxLength(256).IsRequired();
+            entity.Property(u => u.Role).HasMaxLength(32).HasDefaultValue("customer").IsRequired();
+            entity.Property(u => u.Status).HasMaxLength(24).HasDefaultValue("active").IsRequired();
+            entity.Property(u => u.CapabilityOverridesJson).HasDefaultValue("[]").IsRequired();
             entity.Property(u => u.PasswordHash).HasMaxLength(256).IsRequired();
             entity.HasIndex(u => u.Email).IsUnique();
+            entity.HasIndex(u => u.Status);
+        });
+
+        modelBuilder.Entity<AuditLog>(entity =>
+        {
+            entity.HasKey(a => a.Id);
+            entity.Property(a => a.Id).HasMaxLength(64);
+            entity.Property(a => a.TenantId).HasMaxLength(64).IsRequired();
+            entity.Property(a => a.ActorUserId).HasMaxLength(64).IsRequired();
+            entity.Property(a => a.ActorEmail).HasMaxLength(256).IsRequired();
+            entity.Property(a => a.ActorName).HasMaxLength(120).IsRequired();
+            entity.Property(a => a.Action).HasMaxLength(80).IsRequired();
+            entity.Property(a => a.TargetType).HasMaxLength(40).IsRequired();
+            entity.Property(a => a.TargetId).HasMaxLength(80).IsRequired();
+            entity.Property(a => a.TargetLabel).HasMaxLength(200).IsRequired();
+            entity.Property(a => a.Reason).HasMaxLength(240).IsRequired();
+            entity.Property(a => a.MetadataJson).HasDefaultValue("{}").IsRequired();
+            entity.HasIndex(a => new { a.TenantId, a.CreatedAtUtc });
+            entity.HasIndex(a => new { a.TenantId, a.TargetType, a.TargetId });
+            entity.HasQueryFilter(a => a.TenantId == TenantId);
         });
 
         modelBuilder.Entity<RefreshToken>(entity =>

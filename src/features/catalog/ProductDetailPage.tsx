@@ -15,7 +15,14 @@ import { fetchProduct, fetchProducts } from "@/lib/api/client";
 import { fetchProductReviews } from "@/lib/api/reviews";
 import type { RestockAlertConfirmationDto } from "@/lib/api/restockAlerts";
 import { ApiProblemError } from "@/lib/api/problemDetails";
-import { CATEGORIES, productQueryKey, type Product } from "@/lib/api/catalogMeta";
+import {
+  CATEGORIES,
+  getProductAvailableQty,
+  getProductStockStatus,
+  productQueryKey,
+  type Product,
+} from "@/lib/api/catalogMeta";
+import { StockStatusPill } from "@/features/admin/StockStatusPill";
 import { Button } from "@/components/ui/button";
 import { formatMoney } from "@/lib/utils";
 import { resolveProductImageUrl } from "@/lib/mediaAssets";
@@ -189,18 +196,18 @@ export function ProductDetailPage() {
             </a>
           )}
 
-          <div className="mt-4 flex flex-wrap items-baseline gap-3">
+          <div className="mt-4 flex flex-wrap items-center gap-3">
             <p className="tabular text-[26px] font-bold tracking-[-0.015em] text-ink">
               {formatMoney(product.price, tenant.currencySymbol)}
             </p>
-            {!product.inStock && (
-              <span
-                data-testid="product-out-of-stock-badge"
-                className="rounded-full border border-danger/30 bg-danger-bg px-3 py-1 font-sans text-xs font-bold uppercase tracking-[0.08em] text-danger"
-              >
-                Out of stock
-              </span>
-            )}
+            <StockStatusPill
+              status={getProductStockStatus(product)}
+              availableQty={getProductAvailableQty(product)}
+              showCount={getProductAvailableQty(product) > 0}
+              testId={
+                !product.inStock ? "product-out-of-stock-badge" : "product-stock-status-pill"
+              }
+            />
           </div>
           <p className="mt-4 text-[15.5px] leading-[1.82] text-secondary">
             {product.description}

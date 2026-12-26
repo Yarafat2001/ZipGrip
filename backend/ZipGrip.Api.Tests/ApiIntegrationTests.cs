@@ -729,6 +729,109 @@ public sealed class ApiIntegrationTests : IClassFixture<ZipGripApiFactory>
         Assert.Contains("x-tenant-id", allowedHeaders, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("PUT", preflightResponse.Headers.GetValues("Access-Control-Allow-Methods").Single());
     }
+
+    // -----------------------------------------------------------------------
+    // Dynamic Capability RBAC, Team CRUD Safety Guards, Live Stock & AuditLog
+    // -----------------------------------------------------------------------
+
+    [Fact]
+    public async Task Capability_policies_enforce_rbac_and_return_rfc7807_403()
+    {
+        var client = Client();
+
+        async Task<string> LoginAsAsync(string email)
+        {
+            var login = await client.SendAsync(Request(
+                HttpMethod.Post,
+                "/api/v1/auth/login",
+                body: new { email, password = SeedData.DemoPassword }));
+            Assert.Equal(HttpStatusCode.OK, login.StatusCode);
+            return (await ReadJsonAsync(login)).GetProperty("accessToken").GetString()!;
+        }
+
+        var customerToken = await LoginAsAsync("amina@zipgrip.com");
+        var supportToken = await LoginAsAsync("support@zipgrip.com");
+        var managerToken = await LoginAsAsync("manager@zipgrip.com");
+        var adminToken = await LoginAsAsync("admin@zipgrip.com");
+
+        // Customer blocked from overview with RFC 7807 403
+        var customerOverview = await client.SendAsync(
+            Request(HttpMethod.Get, "/api/v1/admin/overview", bearer: customerToken));
+        Assert.Equal(HttpStatusCode.Forbidden, customerOverview.StatusCode);
+        Assert.Equal("application/problem+json", customerOverview.Content.Headers.ContentType?.MediaType);
+
+        // Support gets support-scoped SLA cards, blocked from stock adjustment and users.manage
+        var supportOverview = await client.SendAsync(
+            Request(HttpMethod.Get, "/api/v1/admin/overview", bearer: supportToken));
+        Assert.Equal(HttpStatusCode.OK, supportOverview.StatusCode);
+        var supportJson = await ReadJsonAsync(supportOverview);
+        Assert.Equal("support", supportJson.GetProperty("slaScope").GetString());
+        Assert.Equal(4, supportJson.GetProperty("slaMetrics").GetArrayLength());
+
+        var supportStockDeny = await client.SendAsync(
+            Request(HttpMethod.Post, "/api/v1/admin/products/1/stock",
+                bearer: supportToken,
+                body: new { mode = "delta", quantity = 5, reason = "Restock" }));
+        Assert.Equal(HttpStatusCode.Forbidden, supportStockDeny.StatusCode);
+
+        // Store Manager adjusts live stock with reason, blocked from users.manage
+        var managerStockOk = await client.SendAsync(
+            Request(HttpMethod.Post, "/api/v1/admin/products/1/stock",
+                bearer: managerToken,
+                body: new { mode = "set", quantity = 25, reason = "Restock", note = "Gulshan morning intake" }));
+        Assert.Equal(HttpStatusCode.OK, managerStockOk.StatusCode);
+        var stockJson = await ReadJsonAsync(managerStockOk);
+        Assert.Equal(25, stockJson.GetProperty("onHandQty").GetInt32());
+        Assert.Equal("in_stock", stockJson.GetProperty("stockStatus").GetString());
+
+        var managerUsersDeny = await client.SendAsync(
+            Request(HttpMethod.Get, "/api/v1/admin/users", bearer: managerToken));
+        Assert.Equal(HttpStatusCode.Forbidden, managerUsersDeny.StatusCode);
+
+        // Administrator performs Team CRUD, cannot delete self or last active admin, and sees AuditLog
+        var createRes = await client.SendAsync(
+            Request(HttpMethod.Post, "/api/v1/admin/users",
+                bearer: adminToken,
+                body: new
+                {
+                    fullName = "Sadia Chowdhury",
+                    email = "sadia.ops@zipgrip.com",
+                    role = "support",
+                    status = "active",
+                    capabilityOverrides = new[] { "inventory.write" }
+                }));
+        Assert.Equal(HttpStatusCode.Created, createRes.StatusCode);
+        var createdUser = await ReadJsonAsync(createRes);
+        var createdId = createdUser.GetProperty("userId").GetString()!;
+
+        // Self-delete blocked with 409 Conflict
+        var selfDelete = await client.SendAsync(
+            Request(HttpMethod.Delete, "/api/v1/admin/users/usr_admin_demo", bearer: adminToken));
+        Assert.Equal(HttpStatusCode.Conflict, selfDelete.StatusCode);
+
+        // Suspend and then delete the created user
+        var suspendRes = await client.SendAsync(
+            Request(HttpMethod.Patch, $"/api/v1/admin/users/{createdId}",
+                bearer: adminToken,
+                body: new { status = "suspended", reason = "Shift ended" }));
+        Assert.Equal(HttpStatusCode.OK, suspendRes.StatusCode);
+        Assert.Equal("suspended", (await ReadJsonAsync(suspendRes)).GetProperty("status").GetString());
+
+        var deleteRes = await client.SendAsync(
+            Request(HttpMethod.Delete, $"/api/v1/admin/users/{createdId}", bearer: adminToken));
+        Assert.Equal(HttpStatusCode.OK, deleteRes.StatusCode);
+
+        // Audit logs record stock adjustment, user creation, suspension, and deletion
+        var auditRes = await client.SendAsync(
+            Request(HttpMethod.Get, "/api/v1/admin/audit-logs", bearer: adminToken));
+        Assert.Equal(HttpStatusCode.OK, auditRes.StatusCode);
+        var auditEntries = (await ReadJsonAsync(auditRes)).GetProperty("entries");
+        var actions = auditEntries.EnumerateArray().Select(e => e.GetProperty("action").GetString()).ToList();
+        Assert.Contains("inventory.adjusted", actions);
+        Assert.Contains("user.created", actions);
+        Assert.Contains("user.suspended", actions);
+        Assert.Contains("user.deleted", actions);
+    }
 }
 
 public sealed class RateLimitTests

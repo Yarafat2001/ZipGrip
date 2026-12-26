@@ -294,11 +294,6 @@ export function Header() {
                   data-testid="notification-bell-btn"
                   aria-expanded={bellOpen}
                   aria-haspopup="dialog"
-                  aria-label={
-                    unreadCount > 0
-                      ? `Notifications (${unreadCount} unread)`
-                      : "Notifications"
-                  }
                   onClick={() => {
                     const next = !bellOpen;
                     setBellOpen(next);
@@ -309,9 +304,13 @@ export function Header() {
                     bellOpen && "ring-2 ring-[#f0c400]/65"
                   )}
                 >
+                  <span className="sr-only">
+                    {unreadCount > 0 ? `Notifications (${unreadCount} unread)` : "Notifications"}
+                  </span>
                   <Bell className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" />
                   {unreadCount > 0 && (
                     <span
+                      aria-hidden="true"
                       data-testid="notification-unread-badge"
                       className="tabular absolute -right-0.5 -top-0.5 inline-flex h-[18px] min-w-[18px] items-center justify-center rounded-full bg-navy px-1 font-sans text-[10px] font-bold text-[#fdfbf7] ring-2 ring-paper"
                     >
@@ -387,8 +386,7 @@ export function Header() {
                 onClick={() => setProfileModalOpen(true)}
                 data-testid="profile-open-btn"
                 className="btn-ivory-luminous inline-flex h-9 shrink-0 items-center gap-2 rounded-full pl-1.5 pr-2.5 text-[13px] font-semibold text-navy-deep transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] hover:-translate-y-[0.5px] active:translate-y-0 active:scale-[0.97] focus-visible:outline-2 focus-visible:outline-navy sm:h-10 sm:pl-1.5 sm:pr-3 sm:text-sm"
-                title="Open member profile, dashboard & VIP rewards"
-                aria-label={`Open profile and VIP rewards for ${user.fullName}`}
+                title="Open account profile and workspace"
               >
                 <span
                   aria-hidden="true"
@@ -399,6 +397,7 @@ export function Header() {
                 <span className="hidden max-w-20 truncate min-[420px]:inline">
                   {user.fullName.split(" ")[0]}
                 </span>
+                <span className="sr-only"> — Open account menu for {user.fullName}</span>
                 <ChevronDown
                   className="hidden h-3.5 w-3.5 shrink-0 text-muted sm:inline"
                   strokeWidth={1.9}

@@ -2056,4 +2056,116 @@ describe("ZipGrip server — opt-in role test accounts (ENABLE_TEST_ACCOUNTS)", 
       }
     }
   });
+
+  it("enforces Team CRUD safety guards, suspended login block, live stock adjustments, and append-only audit logs", async () => {
+    const adminLogin = await call(enabledServer.baseUrl, "/api/v1/auth/login", {
+      method: "POST",
+      body: { email: "admin@zipgrip.com", password: "ZipGripDemo2026!" },
+    });
+    assert.equal(adminLogin.status, 200);
+    const adminToken = adminLogin.data.accessToken as string;
+    const adminId = adminLogin.data.userId as string;
+
+    const supportLogin = await call(enabledServer.baseUrl, "/api/v1/auth/login", {
+      method: "POST",
+      body: { email: "support@zipgrip.com", password: "ZipGripDemo2026!" },
+    });
+    const supportToken = supportLogin.data.accessToken as string;
+
+    // Support sees support-scoped SLA cards and cannot adjust stock or manage team
+    const supportOverview = await call(enabledServer.baseUrl, "/api/v1/admin/overview", {
+      token: supportToken,
+    });
+    assert.equal(supportOverview.status, 200);
+    assert.equal(supportOverview.data.slaScope, "support");
+    assert.equal(supportOverview.data.slaMetrics.length, 4);
+
+    const supportStockDeny = await call(enabledServer.baseUrl, "/api/v1/admin/products/1/stock", {
+      method: "POST",
+      token: supportToken,
+      body: { mode: "delta", quantity: 1, reason: "Restock" },
+    });
+    assert.equal(supportStockDeny.status, 403);
+
+    // Admin creates a new member with capability override
+    const created = await call(enabledServer.baseUrl, "/api/v1/admin/users", {
+      method: "POST",
+      token: adminToken,
+      body: {
+        fullName: "Mahmudul Hasan",
+        email: "mahmud.ops@zipgrip.com",
+        role: "support",
+        status: "active",
+        password: "StaffUser2026!",
+        capabilityOverrides: ["inventory.write"],
+      },
+    });
+    assert.equal(created.status, 201);
+    const newUserId = created.data.userId as string;
+    assert.ok(created.data.permissions.includes("inventory.write"));
+
+    // Safety guard: self-delete & self-suspend blocked with 409
+    const selfDel = await call(enabledServer.baseUrl, `/api/v1/admin/users/${adminId}`, {
+      method: "DELETE",
+      token: adminToken,
+    });
+    assert.equal(selfDel.status, 409);
+
+    const selfSuspend = await call(enabledServer.baseUrl, `/api/v1/admin/users/${adminId}`, {
+      method: "PATCH",
+      token: adminToken,
+      body: { status: "suspended" },
+    });
+    assert.equal(selfSuspend.status, 409);
+
+    // Suspend newly created user -> login rejected with 403
+    const suspended = await call(enabledServer.baseUrl, `/api/v1/admin/users/${newUserId}`, {
+      method: "PATCH",
+      token: adminToken,
+      body: { status: "suspended", reason: "Temporary leave" },
+    });
+    assert.equal(suspended.status, 200);
+    assert.equal(suspended.data.status, "suspended");
+
+    const blockedLogin = await call(enabledServer.baseUrl, "/api/v1/auth/login", {
+      method: "POST",
+      body: { email: "mahmud.ops@zipgrip.com", password: "StaffUser2026!" },
+    });
+    assert.equal(blockedLogin.status, 403);
+
+    // Live stock adjustment requires valid reason and records audit log
+    const badStock = await call(enabledServer.baseUrl, "/api/v1/admin/products/1/stock", {
+      method: "POST",
+      token: adminToken,
+      body: { mode: "set", quantity: 10, reason: "InvalidReason" },
+    });
+    assert.equal(badStock.status, 400);
+
+    const stockOk = await call(enabledServer.baseUrl, "/api/v1/admin/products/1/stock", {
+      method: "POST",
+      token: adminToken,
+      body: { mode: "set", quantity: 3, lowStockThreshold: 6, reason: "Correction", note: "Cycle count" },
+    });
+    assert.equal(stockOk.status, 200);
+    assert.equal(stockOk.data.onHandQty, 3);
+    assert.equal(stockOk.data.stockStatus, "low_stock");
+
+    // Delete newly created user & verify audit trail captured every mutation
+    const deleted = await call(enabledServer.baseUrl, `/api/v1/admin/users/${newUserId}`, {
+      method: "DELETE",
+      token: adminToken,
+      body: { reason: "Cleanup test account" },
+    });
+    assert.equal(deleted.status, 200);
+
+    const audit = await call(enabledServer.baseUrl, "/api/v1/admin/audit-logs", {
+      token: adminToken,
+    });
+    assert.equal(audit.status, 200);
+    const actions = (audit.data.entries as Array<{ action: string }>).map((e) => e.action);
+    assert.ok(actions.includes("user.created"));
+    assert.ok(actions.includes("user.suspended"));
+    assert.ok(actions.includes("inventory.adjusted"));
+    assert.ok(actions.includes("user.deleted"));
+  });
 });
