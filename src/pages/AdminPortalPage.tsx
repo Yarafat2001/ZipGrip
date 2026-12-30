@@ -5,15 +5,20 @@ import {
   ArrowLeft,
   BarChart3,
   Barcode,
+  Bell,
   Check,
   Lock,
+  LogOut,
   MapPin,
+  Megaphone,
+  MessageSquare,
   Minus,
   Package,
   Plus,
+  Receipt,
   RefreshCw,
   ScanBarcode,
-  ShieldCheck,
+  Search,
   ShoppingBag,
   Users,
   X,
@@ -41,7 +46,6 @@ import { resolveProductImageUrl } from "@/lib/mediaAssets";
 import {
   STOCK_ADJUST_REASONS,
   adjustAdminProductStock,
-  claimInitialAdmin,
   fetchAdminOrders,
   fetchAdminOverview,
   fetchBootstrapStatus,
@@ -49,9 +53,10 @@ import {
   updateAdminHubZone,
   updateAdminOrderStatus,
   updateAdminProduct,
+  verifyAdminOrder,
   type StockAdjustReason,
 } from "@/lib/api/admin";
-import { ApiProblemError } from "@/lib/api/problemDetails";
+import { BrandLogo } from "@/components/BrandLogo";
 import { findProductByScan, getProductSku } from "@/lib/barcode";
 import { BarcodeLabel } from "@/components/BarcodeLabel";
 import { BarcodeScannerModal } from "@/components/BarcodeScannerModal";
@@ -63,22 +68,50 @@ import { useCart } from "@/features/checkout/CartContext";
 import { RoleSlaKpiStrip } from "@/features/admin/RoleSlaKpiStrip";
 import { StockStatusPill } from "@/features/admin/StockStatusPill";
 import { TeamManagementPanel } from "@/features/admin/TeamManagementPanel";
+import {
+  AddCommercialProductPanel,
+  CodReconciliationPanel,
+  FinanceWorkspacePanel,
+  MarketingCampaignsPanel,
+  OwnerExecutivePanel,
+  UnifiedInboxPanel,
+  WarehouseFulfilmentPanel,
+} from "@/features/admin/DepartmentStagePanels";
+import { WorkCentrePanel } from "@/features/admin/WorkCentrePanel";
+import { ProductMasterStudioPanel } from "@/features/admin/ProductMasterStudioPanel";
 
-type ConsoleTab = "overview" | "orders" | "catalog" | "zones" | "users";
+type ConsoleTab =
+  | "work_centre"
+  | "overview"
+  | "executive"
+  | "orders"
+  | "catalog"
+  | "zones"
+  | "campaigns"
+  | "inbox"
+  | "cod"
+  | "finance"
+  | "users";
 
 function isConsoleTab(value: string | null): value is ConsoleTab {
   return (
+    value === "work_centre" ||
     value === "overview" ||
+    value === "executive" ||
     value === "orders" ||
     value === "catalog" ||
     value === "zones" ||
+    value === "campaigns" ||
+    value === "inbox" ||
+    value === "cod" ||
+    value === "finance" ||
     value === "users"
   );
 }
 
 export function AdminPortalPage() {
   const { tenantId, tenant } = useTenant();
-  const { user, getAccessToken, setSession } = useAuth();
+  const { user, getAccessToken, signOut } = useAuth();
   const { showToast } = useCart();
   const queryClient = useQueryClient();
   const [searchParams, setSearchParams] = useSearchParams();
@@ -105,13 +138,6 @@ export function AdminPortalPage() {
     }
   }, [searchParams, tab]);
 
-  const [setupName, setSetupName] = useState("");
-  const [setupEmail, setSetupEmail] = useState("");
-  const [setupPassword, setSetupPassword] = useState("");
-  const [setupToken, setSetupToken] = useState("");
-  const [setupError, setSetupError] = useState("");
-  const [setupBusy, setSetupBusy] = useState(false);
-
   const [editingPrice, setEditingPrice] = useState<Record<number, string>>({});
   const [editingTag, setEditingTag] = useState<Record<number, string>>({});
   const [editingZoneFee, setEditingZoneFee] = useState<Record<string, string>>({});
@@ -124,6 +150,11 @@ export function AdminPortalPage() {
   const [scannerOpen, setScannerOpen] = useState(false);
   const [auditedProductId, setAuditedProductId] = useState<number | null>(null);
   const [barcodeProduct, setBarcodeProduct] = useState<Product | null>(null);
+  const [orderSearch, setOrderSearch] = useState("");
+  const [orderStageFilter, setOrderStageFilter] = useState<string>("all");
+  const [catalogSearch, setCatalogSearch] = useState("");
+  const [catalogFilter, setCatalogFilter] = useState<"all" | "in_stock" | "low_stock" | "out_of_stock">("all");
+  const [catalogView, setCatalogView] = useState<"table" | "studio" | "warehouse">("table");
 
   const accessToken = user ? getAccessToken() : null;
 
@@ -132,19 +163,35 @@ export function AdminPortalPage() {
     "orders.read",
     "catalog.write",
     "inventory.write",
+    "bundles.manage",
+    "tickets.manage",
+    "refunds.request",
+    "cod.collection.record",
+    "finance.reconcile",
+    "finance.transactions.view",
+    "analytics.executive.view",
     "staff.view",
     "users.manage",
   ]);
   const canOverview = Boolean(
     user && accessToken && useAnyPermission(["staff.view", "orders.read"])
   );
+  const canExecutive = Boolean(user && accessToken && usePermission("analytics.executive.view"));
   const canOrders = Boolean(user && accessToken && usePermission("orders.read"));
-  const canCatalog = Boolean(
-    user && accessToken && useAnyPermission(["catalog.write", "inventory.write"])
-  );
+  const canEditCatalog = Boolean(user && accessToken && usePermission("catalog.write"));
+  const canAdjustStock = Boolean(user && accessToken && usePermission("inventory.write"));
+  const canCatalog = canEditCatalog || canAdjustStock;
   const canZones = Boolean(
-    user && accessToken && useAnyPermission(["bundles.manage", "catalog.write"])
+    user && accessToken && useAnyPermission(["bundles.manage", "shipments.update"])
   );
+  const canCampaigns = Boolean(user && accessToken && usePermission("bundles.manage"));
+  const canInbox = Boolean(user && accessToken && usePermission("tickets.manage"));
+  const canCod = Boolean(
+    user &&
+      accessToken &&
+      useAnyPermission(["cod.collection.record", "finance.reconcile"])
+  );
+  const canFinance = Boolean(user && accessToken && usePermission("finance.transactions.view"));
   const canUsers = Boolean(user && accessToken && usePermission("users.manage"));
 
   const bootstrapQuery = useQuery({
@@ -154,14 +201,34 @@ export function AdminPortalPage() {
   });
 
   const availableTabs = useMemo(() => {
-    const list: Array<{ id: ConsoleTab; label: string; icon: typeof BarChart3 }> = [];
-    if (canOverview) list.push({ id: "overview", label: "Overview", icon: BarChart3 });
-    if (canOrders) list.push({ id: "orders", label: "Orders", icon: ShoppingBag });
-    if (canCatalog) list.push({ id: "catalog", label: "Catalog & Stock", icon: Package });
-    if (canZones) list.push({ id: "zones", label: "Delivery Zones", icon: MapPin });
-    if (canUsers) list.push({ id: "users", label: "Team & Access", icon: Users });
+    const list: Array<{
+      id: ConsoleTab;
+      label: string;
+      group: "Workspace" | "Demand & Care" | "Fulfilment & Finance" | "Governance";
+      icon: typeof BarChart3;
+    }> = [];
+    if (hasAnyOpsAccess) {
+      list.push({ id: "work_centre", label: "Work Centre", group: "Workspace", icon: BarChart3 });
+    }
+    if (canOverview) list.push({ id: "overview", label: "Overview", group: "Workspace", icon: BarChart3 });
+    if (canExecutive) list.push({ id: "executive", label: "Executive BI", group: "Workspace", icon: BarChart3 });
+    if (canEditCatalog || canCatalog) {
+      list.push({
+        id: "catalog",
+        label: canEditCatalog ? "Commercial & Catalog" : "Stock & Warehouse",
+        group: "Demand & Care",
+        icon: Package,
+      });
+    }
+    if (canCampaigns) list.push({ id: "campaigns", label: "Campaigns", group: "Demand & Care", icon: Megaphone });
+    if (canInbox) list.push({ id: "inbox", label: "Unified Inbox", group: "Demand & Care", icon: MessageSquare });
+    if (canOrders) list.push({ id: "orders", label: "Orders", group: "Fulfilment & Finance", icon: ShoppingBag });
+    if (canZones) list.push({ id: "zones", label: "Delivery Zones", group: "Fulfilment & Finance", icon: MapPin });
+    if (canCod) list.push({ id: "cod", label: "COD Settlement", group: "Fulfilment & Finance", icon: Receipt });
+    if (canFinance) list.push({ id: "finance", label: "Finance & P&L", group: "Fulfilment & Finance", icon: Receipt });
+    if (canUsers) list.push({ id: "users", label: "Team & Access", group: "Governance", icon: Users });
     return list;
-  }, [canOverview, canOrders, canCatalog, canZones, canUsers]);
+  }, [canOverview, canExecutive, canEditCatalog, canCatalog, canCampaigns, canInbox, canOrders, canZones, canCod, canFinance, canUsers]);
 
   useEffect(() => {
     if (availableTabs.length > 0 && !availableTabs.some((t) => t.id === tab)) {
@@ -185,7 +252,7 @@ export function AdminPortalPage() {
     queryKey: productQueryKey(tenantId),
     queryFn: () => fetchProducts(tenantId),
     staleTime: 60_000,
-    enabled: (canCatalog || canOrders) && (tab === "catalog" || tab === "orders"),
+    enabled: (canCatalog || canOrders || canCampaigns) && (tab === "catalog" || tab === "orders" || tab === "campaigns"),
   });
 
   const statusMutation = useMutation({
@@ -198,6 +265,20 @@ export function AdminPortalPage() {
     },
     onError: (err) => {
       showToast(err instanceof Error ? err.message : "Could not update order status");
+    },
+  });
+
+  const verifyOrderMutation = useMutation({
+    mutationFn: ({ orderNumber, decision }: { orderNumber: string; decision: "confirmed" | "on_hold" }) =>
+      verifyAdminOrder(tenantId, getAccessToken() ?? "", orderNumber, decision),
+    onSuccess: (updated) => {
+      void queryClient.invalidateQueries({ queryKey: ["admin-orders", tenantId] });
+      void queryClient.invalidateQueries({ queryKey: ["admin-overview", tenantId] });
+      void queryClient.invalidateQueries({ queryKey: ["wc-tasks", tenantId] });
+      showToast(`Order ${updated.orderNumber} → ${updated.status}`);
+    },
+    onError: (err) => {
+      showToast(err instanceof Error ? err.message : "Could not verify order");
     },
   });
 
@@ -338,36 +419,6 @@ export function AdminPortalPage() {
     },
   });
 
-  const handleBootstrap = async (e: FormEvent) => {
-    e.preventDefault();
-    setSetupError("");
-    setSetupBusy(true);
-    try {
-      const session = await claimInitialAdmin(tenantId, {
-        fullName: setupName.trim(),
-        email: setupEmail.trim(),
-        password: setupPassword,
-        ...(bootstrapQuery.data?.bootstrapTokenRequired
-          ? { bootstrapToken: setupToken.trim() }
-          : {}),
-      });
-      setSession(session);
-      setSetupPassword("");
-      setSetupToken("");
-      await queryClient.invalidateQueries({ queryKey: ["admin-bootstrap-status", tenantId] });
-      showToast("Administrator account ready");
-    } catch (err) {
-      if (err instanceof ApiProblemError) {
-        const firstField = Object.values(err.fieldErrors)[0];
-        setSetupError(firstField ?? err.message);
-      } else {
-        setSetupError("Could not complete setup. Please try again.");
-      }
-    } finally {
-      setSetupBusy(false);
-    }
-  };
-
   const rolesList = bootstrapQuery.data?.roles ?? [];
   const catalogProducts = productsQuery.data ?? [];
   const productById = useMemo(
@@ -413,162 +464,110 @@ export function AdminPortalPage() {
     });
   };
 
+  const userInitials = (user?.fullName ?? "ZG")
+    .split(/\s+/)
+    .filter(Boolean)
+    .slice(0, 2)
+    .map((p) => p[0]?.toUpperCase() ?? "")
+    .join("");
+
   return (
-    <div className="mx-auto max-w-[1260px] px-4 py-8 sm:px-6 sm:py-10">
-      <div className="flex flex-wrap items-center justify-between gap-4">
-        <Link
-          to="/"
-          className="btn-ivory-luminous inline-flex min-h-10 items-center gap-2 rounded-full px-4 py-2 font-sans text-xs font-semibold text-navy-deep transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] hover:-translate-y-[0.5px]"
-        >
-          <ArrowLeft className="h-3.5 w-3.5" strokeWidth={1.7} aria-hidden="true" />
-          Back to storefront
-        </Link>
-        {user && (
-          <div className="flex items-center gap-2 font-sans text-xs text-secondary">
-            <span>{user.fullName}</span>
-            <span
-              data-testid="ops-role-badge"
-              className="inline-flex items-center gap-1.5 rounded-full border border-line-strong bg-surface px-2.5 py-0.5 font-sans text-xs font-semibold text-navy-deep"
-            >
-              <span className="h-1.5 w-1.5 rounded-full bg-gold" aria-hidden="true" />
-              {formatRoleLabel(user.role)}
+    <div className="min-h-screen bg-paper">
+      {/* Independent Operations Hub Header (separate from storefront navigation) */}
+      <header className="sticky top-0 z-30 border-b border-line bg-surface/95 backdrop-blur-md">
+        <div className="mx-auto flex w-full max-w-[1760px] flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-6 lg:px-8">
+          <div className="flex items-center gap-3">
+            <Link to="/admin" className="flex items-center gap-2.5">
+              <BrandLogo />
+            </Link>
+            <span aria-hidden="true" className="h-5 w-px bg-line-strong" />
+            <span className="rounded-full border border-gold/45 bg-cream-gold px-2.5 py-0.5 font-sans text-xs font-semibold text-navy-deep">
+              Operations Hub
             </span>
           </div>
-        )}
-      </div>
 
-      <header className="mt-6 border-b border-line pb-6">
-        <p className="kicker-editorial text-gold-text">{tenant.name}</p>
-        <h1 className="mt-1.5 font-serif text-[clamp(2rem,3.4vw,2.65rem)] font-medium leading-tight tracking-[-0.02em] text-navy-deep">
-          Operations Hub
-        </h1>
-        <p className="mt-2 max-w-2xl font-sans text-[15px] leading-relaxed text-secondary">
-          Everything you need to manage orders, support customers, and keep your store running smoothly.
-        </p>
+          <div className="flex flex-wrap items-center gap-2.5">
+            <Link
+              to="/"
+              className="btn-ivory-luminous inline-flex min-h-9 items-center gap-1.5 rounded-full px-3.5 font-sans text-xs font-semibold text-navy-deep"
+            >
+              <ArrowLeft className="h-3.5 w-3.5" strokeWidth={1.7} aria-hidden="true" />
+              Storefront
+            </Link>
+
+            {user && (
+              <>
+                <span
+                  aria-label="Notifications"
+                  className="inline-flex h-9 w-9 items-center justify-center rounded-full border border-line bg-cream text-navy-deep"
+                >
+                  <Bell className="h-4 w-4" aria-hidden="true" />
+                </span>
+                <div className="flex items-center gap-2 rounded-full border border-line-strong bg-cream/65 py-1 pl-1.5 pr-3">
+                  <span className="flex h-7 w-7 items-center justify-center rounded-full bg-navy font-sans text-[11px] font-bold text-white">
+                    {userInitials}
+                  </span>
+                  <div className="text-left leading-tight">
+                    <div className="font-sans text-xs font-semibold text-navy-deep">
+                      {user.fullName}
+                    </div>
+                    <div
+                      data-testid="ops-role-badge"
+                      className="font-sans text-[11px] text-secondary"
+                    >
+                      {formatRoleLabel(user.role)}
+                    </div>
+                  </div>
+                </div>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => signOut()}
+                  className="rounded-full"
+                >
+                  <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
+                  Sign out
+                </Button>
+              </>
+            )}
+          </div>
+        </div>
       </header>
 
-      {/* First-run administrator claim form when no admin exists */}
-      {bootstrapQuery.data &&
-        !bootstrapQuery.data.adminConfigured &&
-        !bootstrapQuery.data.envOverride &&
-        bootstrapQuery.data.bootstrapAllowed !== false && (
-          <section
-            data-testid="admin-bootstrap-form"
-            className="mx-auto mt-8 max-w-lg rounded-2xl border border-line-strong bg-surface p-6 shadow-[0_14px_40px_rgba(14,24,40,0.06)] sm:p-8"
-          >
-            <div className="flex items-center gap-3">
-              <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-line-strong bg-cream text-navy">
-                <ShieldCheck className="h-5 w-5" strokeWidth={1.8} aria-hidden="true" />
-              </span>
+      <div className="mx-auto w-full max-w-[1760px] px-4 py-5 sm:px-6 lg:px-8">
+        {user && hasAnyOpsAccess && (
+          <section className="mb-5 rounded-2xl border border-line bg-surface px-5 py-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
-                <h2 className="font-sans text-lg font-semibold text-navy-deep">
-                  Set up your store administrator
-                </h2>
-                <p className="font-sans text-xs text-secondary">
-                  Create the first Administrator account to begin managing your team and storefront.
-                </p>
+                <p className="kicker-editorial text-gold-text">{tenant.name} · {formatRoleLabel(user.role)}</p>
+                <h1 className="mt-0.5 font-serif text-[clamp(1.45rem,2.4vw,1.95rem)] font-medium leading-tight tracking-[-0.02em] text-navy-deep">
+                  Welcome, {user.fullName}
+                </h1>
+              </div>
+              <div className="flex items-center gap-3">
+                <div className="rounded-xl border border-line bg-cream/65 px-3.5 py-2 text-right">
+                  <p className="font-sans text-[10px] font-semibold uppercase tracking-wider text-muted">
+                    Authorised Capabilities
+                  </p>
+                  <p className="tabular font-sans text-xs font-bold text-navy-deep">
+                    {user.permissions?.length ?? 0} active permissions · {availableTabs.length} modules
+                  </p>
+                </div>
               </div>
             </div>
-
-            <form onSubmit={handleBootstrap} className="mt-6 space-y-4">
-              <div>
-                <label htmlFor="admin-setup-name" className="mb-1.5 block font-sans text-xs font-semibold text-ink">
-                  Full name
-                </label>
-                <Input
-                  id="admin-setup-name"
-                  value={setupName}
-                  onChange={(e) => setSetupName(e.target.value)}
-                  placeholder="Store Owner"
-                  required
-                  minLength={2}
-                />
-              </div>
-              <div>
-                <label htmlFor="admin-setup-email" className="mb-1.5 block font-sans text-xs font-semibold text-ink">
-                  Administrator email
-                </label>
-                <Input
-                  id="admin-setup-email"
-                  type="email"
-                  value={setupEmail}
-                  onChange={(e) => setSetupEmail(e.target.value)}
-                  placeholder="owner@zipgrip.com"
-                  required
-                />
-              </div>
-              <div>
-                <label htmlFor="admin-setup-password" className="mb-1.5 block font-sans text-xs font-semibold text-ink">
-                  Password
-                </label>
-                <Input
-                  id="admin-setup-password"
-                  type="password"
-                  value={setupPassword}
-                  onChange={(e) => setSetupPassword(e.target.value)}
-                  placeholder="At least 8 characters with a letter and number"
-                  required
-                  minLength={8}
-                />
-              </div>
-              {bootstrapQuery.data?.bootstrapTokenRequired && (
-                <div>
-                  <label htmlFor="admin-setup-token" className="mb-1.5 block font-sans text-xs font-semibold text-ink">
-                    Setup token
-                  </label>
-                  <Input
-                    id="admin-setup-token"
-                    type="password"
-                    value={setupToken}
-                    onChange={(e) => setSetupToken(e.target.value)}
-                    placeholder="Enter your setup token"
-                    autoComplete="off"
-                    required
-                  />
-                </div>
-              )}
-
-              {setupError && (
-                <p role="alert" className="rounded-lg border border-danger/30 bg-danger-bg px-3 py-2 text-xs text-danger">
-                  {setupError}
-                </p>
-              )}
-
-              <Button type="submit" variant="primary" className="w-full" disabled={setupBusy}>
-                {setupBusy ? "Setting up…" : "Create administrator account"}
-              </Button>
-            </form>
-          </section>
-        )}
-
-      {/* First-run setup disabled */}
-      {bootstrapQuery.data &&
-        !bootstrapQuery.data.adminConfigured &&
-        !bootstrapQuery.data.envOverride &&
-        bootstrapQuery.data.bootstrapAllowed === false && (
-          <section
-            data-testid="admin-bootstrap-disabled"
-            className="mx-auto mt-8 max-w-lg rounded-2xl border border-line bg-surface p-6 text-center sm:p-8"
-          >
-            <Lock className="mx-auto h-8 w-8 text-navy" strokeWidth={1.6} aria-hidden="true" />
-            <h2 className="mt-3 font-sans text-lg font-semibold text-navy-deep">
-              Administrator setup is locked
-            </h2>
-            <p className="mt-2 font-sans text-sm leading-relaxed text-secondary">
-              Please configure an administrator account through your deployment settings before signing in.
-            </p>
           </section>
         )}
 
       {/* Signed out state */}
-      {!user && bootstrapQuery.data?.adminConfigured && (
+      {!user && (
         <section className="mx-auto mt-10 max-w-md rounded-2xl border border-line bg-surface p-8 text-center">
           <Lock className="mx-auto h-9 w-9 text-navy" strokeWidth={1.6} aria-hidden="true" />
           <h2 className="mt-4 font-sans text-xl font-semibold text-navy-deep">
             Sign in to continue
           </h2>
           <p className="mt-2 font-sans text-sm text-secondary">
-            Sign in with your team account to manage orders, inventory, and customer support.
+            Sign in with your team account to access your authorised Operations Hub workspace.
           </p>
           <Button asChild variant="primary" className="mt-6">
             <Link to="/login" state={{ from: "/admin" }}>
@@ -579,7 +578,7 @@ export function AdminPortalPage() {
       )}
 
       {/* Customer / non-operations account notice */}
-      {user && !hasAnyOpsAccess && bootstrapQuery.data?.adminConfigured && (
+      {user && !hasAnyOpsAccess && (
         <section className="mx-auto mt-8 max-w-2xl rounded-2xl border border-line bg-surface p-7">
           <div className="flex items-start gap-3.5">
             <Lock className="mt-0.5 h-5 w-5 shrink-0 text-navy" strokeWidth={1.8} aria-hidden="true" />
@@ -611,44 +610,177 @@ export function AdminPortalPage() {
 
       {/* Authorized Operations Workspace */}
       {user && hasAnyOpsAccess && availableTabs.length > 0 && (
-        <div>
-          {/* Phase 4: Role-Scoped SLA KPI Strip */}
+        <div className="space-y-5">
+          {/* Role-Scoped SLA KPI Strip */}
           <RoleSlaKpiStrip
             metrics={overviewQuery.data?.slaMetrics}
             loading={overviewQuery.isLoading}
             roleLabel={formatRoleLabel(user.role)}
           />
 
-          <nav
-            aria-label="Operations Hub sections"
-            className="mt-6 flex flex-wrap items-center gap-2 border-b border-line pb-4"
-          >
-            {availableTabs.map((item) => {
-              const Icon = item.icon;
-              const active = tab === item.id;
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => setTab(item.id)}
-                  data-testid={`admin-tab-${item.id}`}
-                  className={cn(
-                    "inline-flex min-h-10 items-center gap-2 rounded-full px-4 font-sans text-xs font-semibold transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] hover:-translate-y-[0.5px] active:translate-y-0 active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-navy",
-                    active
-                      ? "bg-navy text-[#fdfbf7] shadow-[0_4px_12px_rgba(23,59,130,0.22)] ring-1 ring-navy"
-                      : "btn-ivory-luminous text-secondary hover:text-navy-deep"
-                  )}
-                >
-                  <Icon className="h-3.5 w-3.5" strokeWidth={1.8} aria-hidden="true" />
-                  {item.label}
-                </button>
-              );
-            })}
-          </nav>
+          <div className="grid gap-6 lg:grid-cols-[248px_minmax(0,1fr)] lg:items-start">
+            {/* Desktop Sticky Operations Sidebar + Mobile Horizontal Pills */}
+            <aside className="lg:sticky lg:top-[76px]">
+              <nav
+                aria-label="Operations Hub sections"
+                className="flex flex-wrap gap-2 rounded-2xl border border-line bg-surface p-3 lg:flex-col lg:gap-1"
+              >
+                {(["Workspace", "Demand & Care", "Fulfilment & Finance", "Governance"] as const).map((groupName) => {
+                  const groupItems = availableTabs.filter((item) => item.group === groupName);
+                  if (groupItems.length === 0) return null;
+                  return (
+                    <div key={groupName} className="contents lg:block lg:pb-2 lg:last:pb-0">
+                      <p className="hidden px-2.5 pb-1 pt-2 font-sans text-[10px] font-semibold uppercase tracking-[0.12em] text-muted first:pt-0.5 lg:block">
+                        {groupName}
+                      </p>
+                      <div className="contents lg:flex lg:flex-col lg:gap-0.5">
+                        {groupItems.map((item) => {
+                          const Icon = item.icon;
+                          const active = tab === item.id;
+                          return (
+                            <button
+                              key={item.id}
+                              type="button"
+                              onClick={() => setTab(item.id)}
+                              data-testid={`admin-tab-${item.id}`}
+                              className={cn(
+                                "inline-flex min-h-9 items-center gap-2.5 rounded-xl px-3 font-sans text-xs font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-navy lg:w-full lg:justify-start",
+                                active
+                                  ? "bg-navy text-[#fdfbf7] shadow-sm"
+                                  : "text-secondary hover:bg-cream hover:text-navy-deep"
+                              )}
+                            >
+                              <Icon className="h-3.5 w-3.5 shrink-0" strokeWidth={1.8} aria-hidden="true" />
+                              <span className="truncate">{item.label}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  );
+                })}
+              </nav>
+            </aside>
+
+            <div className="min-w-0 space-y-5">
+              {/* Role-Based Job Performance & Workflow Handoff Channel */}
+              {(() => {
+                const channels: Record<string, { stage: string; flow: string; target: string }> = {
+                  commercial_sourcing: {
+                    stage: "Stage 1 · Commercial & Sourcing",
+                    flow: "Supplier Quotes → Costing, Margin & Offer Readiness → Stage 2 Marketing",
+                    target: "Job KPI: ≥ 25% gross margin & offer-ready SKUs",
+                  },
+                  bd_marketing: {
+                    stage: "Stage 2 · Business Development & Marketing",
+                    flow: "Stage 1 Approved Offers → Live Campaigns → Stage 3 Unified Inbox Leads",
+                    target: "Job KPI: Commercial-gated active campaigns & lead conversion",
+                  },
+                  marketing: {
+                    stage: "Stage 2 · Marketing",
+                    flow: "Stage 1 Approved Offers → Live Campaigns → Stage 3 Unified Inbox Leads",
+                    target: "Job KPI: Commercial-gated active campaigns & ROAS",
+                  },
+                  customer_service: {
+                    stage: "Stage 3 · Customer Service & Social Commerce",
+                    flow: "Stage 2 Enquiries → Unified Inbox & Draft Order → Stage 4 Order Verification",
+                    target: "Job KPI: ≤ 15 min first response & qualified draft orders",
+                  },
+                  order_management: {
+                    stage: "Stage 4 · Sales & Order Management",
+                    flow: "Stage 3 Drafts / Web Checkout → Identity & COD Verification → Stage 5 Warehouse",
+                    target: "Job KPI: 100% verified orders before warehouse release",
+                  },
+                  operations_inventory: {
+                    stage: "Stage 5 · Operations, Inventory & Packaging",
+                    flow: "Stage 4 Confirmed Orders → Stock Reserve, Pick, QC & Pack → Stage 6 Courier Handover",
+                    target: "Job KPI: Zero stockout oversells & same-day 18:00 cutoff dispatch",
+                  },
+                  logistics: {
+                    stage: "Stage 6A · Logistics & COD Collection",
+                    flow: "Stage 5 Dispatched Parcels → Dhaka Zone Delivery & COD Cash → Stage 6B Finance",
+                    target: "Job KPI: ≥ 94% on-time delivery & timely COD handover",
+                  },
+                  finance: {
+                    stage: "Stage 6B · Finance & Bank Reconciliation",
+                    flow: "Stage 6A Collected COD → Bank Remittance Match & Expenses → Stage 7 Executive P&L",
+                    target: "Job KPI: 100% bank-reconciled settlements & accurate net margin",
+                  },
+                  owner: {
+                    stage: "Stage 7 · Executive Intelligence & Governance",
+                    flow: "Stages 1–6 Live Telemetry → Approvals & Cross-Department Optimization",
+                    target: "Job KPI: Net profitability, SLA adherence & separation of duties",
+                  },
+                };
+                const ch = channels[user.role] ?? {
+                  stage: formatRoleLabel(user.role),
+                  flow: "Authorised Departmental Operations Queue",
+                  target: "Job KPI: On-time SLA completion",
+                };
+                return (
+                  <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-line bg-cream/65 px-4 py-3 text-xs">
+                    <div className="min-w-0">
+                      <span className="font-semibold text-navy-deep">{ch.stage}</span>
+                      <span className="mx-2 text-line-strong">·</span>
+                      <span className="text-secondary">{ch.flow}</span>
+                    </div>
+                    <span className="shrink-0 rounded-full border border-gold/45 bg-cream-gold px-2.5 py-0.5 font-semibold text-navy-deep">
+                      {ch.target}
+                    </span>
+                  </div>
+                );
+              })()}
+
+          {/* Central Work Centre (Tasks, Handovers, Discussions, Notifications, Exceptions, Scorecards) */}
+          {tab === "work_centre" && accessToken && user && (
+            <WorkCentrePanel
+              tenantId={tenantId}
+              accessToken={accessToken}
+              userRole={user.role}
+              onToast={showToast}
+            />
+          )}
 
           {/* Overview Tab */}
           {tab === "overview" && (
-            <section className="mt-6 space-y-6">
+            <section className="space-y-5">
+              <div className="rounded-2xl border border-line bg-surface p-5">
+                <h2 className="font-sans text-base font-semibold text-navy-deep">
+                  Authorised Workspaces
+                </h2>
+                <p className="mt-0.5 font-sans text-xs text-secondary">
+                  Jump directly to your department queues. Only modules matching your role permissions are enabled.
+                </p>
+                <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                  {availableTabs
+                    .filter((t) => t.id !== "overview")
+                    .map((item) => {
+                      const Icon = item.icon;
+                      return (
+                        <button
+                          key={item.id}
+                          type="button"
+                          onClick={() => setTab(item.id)}
+                          className="flex items-center justify-between rounded-xl border border-line bg-paper px-4 py-3 text-left transition-colors hover:border-navy/40 hover:bg-cream"
+                        >
+                          <div className="flex items-center gap-3">
+                            <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-cream text-navy">
+                              <Icon className="h-4 w-4" />
+                            </span>
+                            <div>
+                              <div className="font-sans text-xs font-semibold text-navy-deep">
+                                {item.label}
+                              </div>
+                              <div className="font-sans text-[11px] text-muted">{item.group}</div>
+                            </div>
+                          </div>
+                          <span className="font-sans text-xs font-semibold text-navy">Open →</span>
+                        </button>
+                      );
+                    })}
+                </div>
+              </div>
+
               {overviewQuery.isLoading ? (
                 <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
                   {[0, 1, 2, 3].map((i) => (
@@ -704,7 +836,17 @@ export function AdminPortalPage() {
                         Active accounts by role
                       </h2>
                       <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-                        {(["customer", "support", "manager", "admin"] as const).map((r) => (
+                        {([
+                          "customer",
+                          "commercial_sourcing",
+                          "bd_marketing",
+                          "customer_service",
+                          "order_management",
+                          "operations_inventory",
+                          "logistics",
+                          "finance",
+                          "owner",
+                        ] as const).map((r) => (
                           <div key={r} className="rounded-lg border border-line bg-cream/45 px-4 py-3">
                             <p className="font-sans text-xs font-medium text-muted">
                               {formatRoleLabel(r)}
@@ -724,26 +866,74 @@ export function AdminPortalPage() {
 
           {/* Orders Tab */}
           {tab === "orders" && (
-            <section className="mt-6">
-              <div className="mb-4 flex items-center justify-between gap-3">
+            <section className="space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
                   <h2 className="font-sans text-lg font-semibold text-navy-deep">
                     Storefront orders ({ordersQuery.data?.orders.length ?? 0})
                   </h2>
                   <p className="font-sans text-xs text-secondary">
-                    Review customer orders, check item availability, and advance delivery stages.
+                    Review customer orders, verify item stock availability, and advance fulfilment stages.
                   </p>
                 </div>
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  onClick={() => void ordersQuery.refetch()}
-                >
-                  <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
-                  Refresh
-                </Button>
+                <div className="flex flex-wrap items-center gap-2">
+                  <div className="relative w-56">
+                    <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted" />
+                    <Input
+                      value={orderSearch}
+                      onChange={(e) => setOrderSearch(e.target.value)}
+                      placeholder="Search order # or area..."
+                      className="h-9 pl-8 text-xs"
+                    />
+                  </div>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => void ordersQuery.refetch()}
+                  >
+                    <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+                    Refresh
+                  </Button>
+                </div>
               </div>
+
+              {(ordersQuery.data?.orders ?? []).length > 0 && (
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setOrderStageFilter("all")}
+                    className={cn(
+                      "rounded-full border px-3 py-1 font-sans text-xs font-semibold transition-colors",
+                      orderStageFilter === "all"
+                        ? "border-navy bg-navy text-white"
+                        : "border-line bg-surface text-navy-deep hover:bg-cream"
+                    )}
+                  >
+                    All ({ordersQuery.data?.orders.length ?? 0})
+                  </button>
+                  {(ordersQuery.data?.stages ?? []).map((st) => {
+                    const count = (ordersQuery.data?.orders ?? []).filter((o) => o.status === st.status).length;
+                    if (count === 0) return null;
+                    return (
+                      <button
+                        key={st.stageIndex}
+                        type="button"
+                        onClick={() => setOrderStageFilter(st.status)}
+                        className={cn(
+                          "rounded-full border px-3 py-1 font-sans text-xs font-semibold transition-colors",
+                          orderStageFilter === st.status
+                            ? "border-navy bg-navy text-white"
+                            : "border-line bg-surface text-navy-deep hover:bg-cream"
+                        )}
+                      >
+                        {st.status} ({count})
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+
               {ordersQuery.data && ordersQuery.data.orders.length === 0 ? (
                 <div className="rounded-xl border border-line bg-surface p-10 text-center font-sans text-sm text-secondary">
                   No orders have been placed in {tenant.name} yet.
@@ -760,7 +950,18 @@ export function AdminPortalPage() {
                     </TableRow>
                   </TableHeader>
                   <TableBody>
-                    {(ordersQuery.data?.orders ?? []).map((order) => (
+                    {(ordersQuery.data?.orders ?? [])
+                      .filter((order) => {
+                        if (orderStageFilter !== "all" && order.status !== orderStageFilter) return false;
+                        const q = orderSearch.trim().toLowerCase();
+                        if (!q) return true;
+                        return (
+                          order.orderNumber.toLowerCase().includes(q) ||
+                          order.deliveryArea.toLowerCase().includes(q) ||
+                          order.status.toLowerCase().includes(q)
+                        );
+                      })
+                      .map((order) => (
                       <TableRow key={order.orderNumber}>
                         <TableCell className="tabular font-semibold text-navy-deep">
                           {order.orderNumber}
@@ -799,29 +1000,61 @@ export function AdminPortalPage() {
                           {formatMoney(order.total, tenant.currencySymbol)}
                         </TableCell>
                         <TableCell>
-                          <Can
-                            anyOf={["orders.fulfill", "orders.note"]}
-                            fallback={<span className="font-semibold text-navy">{order.status}</span>}
-                          >
-                            <select
-                              aria-label={`Fulfillment status for ${order.orderNumber}`}
-                              value={order.stageIndex}
-                              disabled={statusMutation.isPending}
-                              onChange={(e) =>
-                                statusMutation.mutate({
-                                  orderNumber: order.orderNumber,
-                                  stageIndex: Number(e.target.value),
-                                })
-                              }
-                              className="h-9 rounded-lg border border-line-strong bg-paper px-3 font-sans text-xs font-semibold text-navy-deep focus:outline-2 focus:outline-navy"
+                          <div className="flex flex-wrap items-center gap-2">
+                            {(order.status === "New / Pending Review" || order.status === "On Hold (Order Mgmt)") && (
+                              <Can anyOf={["orders.verify", "orders.note"]}>
+                                <div className="flex gap-1.5">
+                                  <Button
+                                    type="button"
+                                    size="sm"
+                                    variant="primary"
+                                    disabled={verifyOrderMutation.isPending}
+                                    onClick={() =>
+                                      verifyOrderMutation.mutate({ orderNumber: order.orderNumber, decision: "confirmed" })
+                                    }
+                                  >
+                                    Verify &amp; Confirm
+                                  </Button>
+                                  {order.status !== "On Hold (Order Mgmt)" && (
+                                    <Button
+                                      type="button"
+                                      size="sm"
+                                      variant="outline"
+                                      disabled={verifyOrderMutation.isPending}
+                                      onClick={() =>
+                                        verifyOrderMutation.mutate({ orderNumber: order.orderNumber, decision: "on_hold" })
+                                      }
+                                    >
+                                      Hold
+                                    </Button>
+                                  )}
+                                </div>
+                              </Can>
+                            )}
+                            <Can
+                              anyOf={["orders.fulfill", "orders.note"]}
+                              fallback={<span className="font-semibold text-navy">{order.status}</span>}
                             >
-                              {(ordersQuery.data?.stages ?? []).map((st) => (
-                                <option key={st.stageIndex} value={st.stageIndex}>
-                                  {st.status}
-                                </option>
-                              ))}
-                            </select>
-                          </Can>
+                              <select
+                                aria-label={`Fulfillment status for ${order.orderNumber}`}
+                                value={order.stageIndex}
+                                disabled={statusMutation.isPending}
+                                onChange={(e) =>
+                                  statusMutation.mutate({
+                                    orderNumber: order.orderNumber,
+                                    stageIndex: Number(e.target.value),
+                                  })
+                                }
+                                className="h-9 rounded-lg border border-line-strong bg-paper px-3 font-sans text-xs font-semibold text-navy-deep focus:outline-2 focus:outline-navy"
+                              >
+                                {(ordersQuery.data?.stages ?? []).map((st) => (
+                                  <option key={st.stageIndex} value={st.stageIndex}>
+                                    {st.status}
+                                  </option>
+                                ))}
+                              </select>
+                            </Can>
+                          </div>
                         </TableCell>
                       </TableRow>
                     ))}
@@ -831,54 +1064,191 @@ export function AdminPortalPage() {
             </section>
           )}
 
-          {/* Catalog & Stock Tab */}
+          {/* Catalog & Stock Tab (Role-Optimized Sub-Views + Search & Status Filters) */}
           {tab === "catalog" && (
-            <section className="mt-6 space-y-5">
+            <section className="space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
                   <h2 className="font-sans text-lg font-semibold text-navy-deep">
-                    Manage catalog ({catalogProducts.length} items)
+                    {canEditCatalog && !canAdjustStock
+                      ? `Commercial Product Catalog (${catalogProducts.length})`
+                      : canAdjustStock && !canEditCatalog
+                        ? `Warehouse Stock & Fulfilment (${catalogProducts.length})`
+                        : `Catalog, Media Studio & Warehouse (${catalogProducts.length})`}
                   </h2>
                   <p className="font-sans text-xs text-secondary">
-                    Adjust live stock quantities with an audit reason, update prices, or scan any SKU barcode.
+                    {canEditCatalog && !canAdjustStock
+                      ? "Manage selling prices, tags, new SKU listings, Media Studio & product version control."
+                      : canAdjustStock && !canEditCatalog
+                        ? "Adjust physical stock counts with audit reasons, scan barcodes, and run Pick/QC/Pack/Handover."
+                        : "Manage commercial pricing, media versions, physical stock counts, and warehouse fulfilment."}
                   </p>
                 </div>
 
-                <div className="flex flex-wrap items-center gap-2.5">
-                  <div className="flex items-center gap-2 rounded-lg border border-line bg-surface px-3 py-1.5">
-                    <label
-                      htmlFor="quick-stock-reason"
-                      className="font-sans text-xs font-medium text-secondary"
-                    >
-                      Quick-adjust reason
-                    </label>
-                    <select
-                      id="quick-stock-reason"
-                      data-testid="quick-stock-reason-select"
-                      value={stockReason}
-                      onChange={(e) => setStockReason(e.target.value as StockAdjustReason)}
-                      className="h-7 rounded border border-line-strong bg-paper px-2 font-sans text-xs font-semibold text-navy-deep focus:outline-2 focus:outline-navy"
-                    >
-                      {STOCK_ADJUST_REASONS.map((r) => (
-                        <option key={r} value={r}>
-                          {r}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
+                {canAdjustStock && (
+                  <div className="flex flex-wrap items-center gap-2.5">
+                    <div className="flex items-center gap-2 rounded-lg border border-line bg-surface px-3 py-1.5">
+                      <label
+                        htmlFor="quick-stock-reason"
+                        className="font-sans text-xs font-medium text-secondary"
+                      >
+                        Quick-adjust reason
+                      </label>
+                      <select
+                        id="quick-stock-reason"
+                        data-testid="quick-stock-reason-select"
+                        value={stockReason}
+                        onChange={(e) => setStockReason(e.target.value as StockAdjustReason)}
+                        className="h-7 rounded border border-line-strong bg-paper px-2 font-sans text-xs font-semibold text-navy-deep focus:outline-2 focus:outline-navy"
+                      >
+                        {STOCK_ADJUST_REASONS.map((r) => (
+                          <option key={r} value={r}>
+                            {r}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
 
-                  <Button
-                    type="button"
-                    variant="primary"
-                    size="sm"
-                    data-testid="admin-scan-audit-btn"
-                    onClick={() => setScannerOpen(true)}
-                  >
-                    <ScanBarcode className="h-4 w-4" strokeWidth={1.8} aria-hidden="true" />
-                    Scan to audit stock
-                  </Button>
-                </div>
+                    <Button
+                      type="button"
+                      variant="primary"
+                      size="sm"
+                      data-testid="admin-scan-audit-btn"
+                      onClick={() => setScannerOpen(true)}
+                    >
+                      <ScanBarcode className="h-4 w-4" strokeWidth={1.8} aria-hidden="true" />
+                      Scan to audit stock
+                    </Button>
+                  </div>
+                )}
               </div>
+
+              {/* Clean Sub-View Switcher so the workspace stays focused */}
+              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line pb-3">
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setCatalogView("table")}
+                    className={cn(
+                      "rounded-full border px-3.5 py-1.5 text-xs font-semibold transition-colors",
+                      catalogView === "table"
+                        ? "border-navy bg-navy text-white"
+                        : "border-line bg-surface text-navy-deep hover:bg-cream"
+                    )}
+                  >
+                    {canEditCatalog ? "Product Master List" : "Live Stock List"} ({catalogProducts.length})
+                  </button>
+                  {canEditCatalog && (
+                    <button
+                      type="button"
+                      onClick={() => setCatalogView("studio")}
+                      className={cn(
+                        "rounded-full border px-3.5 py-1.5 text-xs font-semibold transition-colors",
+                        catalogView === "studio"
+                          ? "border-navy bg-navy text-white"
+                          : "border-line bg-surface text-navy-deep hover:bg-cream"
+                      )}
+                    >
+                      Media Studio, Versions &amp; Requests
+                    </button>
+                  )}
+                  {canAdjustStock && (
+                    <button
+                      type="button"
+                      onClick={() => setCatalogView("warehouse")}
+                      className={cn(
+                        "rounded-full border px-3.5 py-1.5 text-xs font-semibold transition-colors",
+                        catalogView === "warehouse"
+                          ? "border-navy bg-navy text-white"
+                          : "border-line bg-surface text-navy-deep hover:bg-cream"
+                      )}
+                    >
+                      Warehouse Queue, Ledger &amp; Returns
+                    </button>
+                  )}
+                </div>
+
+                {catalogView === "table" && (
+                  <div className="relative w-full sm:w-64">
+                    <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted" />
+                    <Input
+                      value={catalogSearch}
+                      onChange={(e) => setCatalogSearch(e.target.value)}
+                      placeholder="Search SKU, name or tag..."
+                      className="h-9 pl-8 text-xs"
+                    />
+                  </div>
+                )}
+              </div>
+
+              {catalogView === "warehouse" && canAdjustStock && accessToken && (
+                <WarehouseFulfilmentPanel
+                  tenantId={tenantId}
+                  accessToken={accessToken}
+                  products={catalogProducts}
+                  onToast={showToast}
+                />
+              )}
+
+              {catalogView === "studio" && canEditCatalog && accessToken && (
+                <div className="space-y-4">
+                  <AddCommercialProductPanel
+                    tenantId={tenantId}
+                    accessToken={accessToken}
+                    onToast={showToast}
+                  />
+                  <ProductMasterStudioPanel
+                    tenantId={tenantId}
+                    accessToken={accessToken}
+                    products={catalogProducts}
+                    onToast={showToast}
+                  />
+                </div>
+              )}
+
+              {catalogView === "table" && (
+                <>
+                  {canEditCatalog && accessToken && (
+                    <AddCommercialProductPanel
+                      tenantId={tenantId}
+                      accessToken={accessToken}
+                      onToast={showToast}
+                    />
+                  )}
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    {(
+                      [
+                        { id: "all", label: `All (${catalogProducts.length})` },
+                        {
+                          id: "in_stock",
+                          label: `In Stock (${catalogProducts.filter((p) => getProductStockStatus(p) === "in_stock").length})`,
+                        },
+                        {
+                          id: "low_stock",
+                          label: `Low Stock (${catalogProducts.filter((p) => getProductStockStatus(p) === "low_stock").length})`,
+                        },
+                        {
+                          id: "out_of_stock",
+                          label: `Out of Stock (${catalogProducts.filter((p) => getProductStockStatus(p) === "out_of_stock").length})`,
+                        },
+                      ] as const
+                    ).map((pill) => (
+                      <button
+                        key={pill.id}
+                        type="button"
+                        onClick={() => setCatalogFilter(pill.id)}
+                        className={cn(
+                          "rounded-full border px-3 py-1 font-sans text-xs font-semibold transition-colors",
+                          catalogFilter === pill.id
+                            ? "border-navy bg-navy text-white"
+                            : "border-line bg-surface text-navy-deep hover:bg-cream"
+                        )}
+                      >
+                        {pill.label}
+                      </button>
+                    ))}
+                  </div>
 
               {auditedProduct && (() => {
                 const auditSku = getProductSku(tenantId, auditedProduct.id);
@@ -1023,7 +1393,20 @@ export function AdminPortalPage() {
                   </TableRow>
                 </TableHeader>
                 <TableBody>
-                  {catalogProducts.map((prod) => {
+                  {catalogProducts
+                    .filter((prod) => {
+                      if (catalogFilter !== "all" && getProductStockStatus(prod) !== catalogFilter) return false;
+                      const q = catalogSearch.trim().toLowerCase();
+                      if (!q) return true;
+                      const prodSku = getProductSku(tenantId, prod.id).toLowerCase();
+                      return (
+                        prod.name.toLowerCase().includes(q) ||
+                        prodSku.includes(q) ||
+                        prod.tag.toLowerCase().includes(q) ||
+                        prod.subcategory.toLowerCase().includes(q)
+                      );
+                    })
+                    .map((prod) => {
                     const prodSku = getProductSku(tenantId, prod.id);
                     const draftPrice = editingPrice[prod.id] ?? String(prod.price);
                     const draftTag = editingTag[prod.id] ?? prod.tag;
@@ -1062,35 +1445,47 @@ export function AdminPortalPage() {
                           {prodSku}
                         </TableCell>
                         <TableCell>
-                          <Input
-                            type="number"
-                            min={1}
-                            max={1000000}
-                            value={draftPrice}
-                            aria-label={`Price for ${prod.name}`}
-                            onChange={(e) =>
-                              setEditingPrice((prev) => ({
-                                ...prev,
-                                [prod.id]: e.target.value,
-                              }))
-                            }
-                            className="tabular h-9 w-24"
-                          />
+                          {canEditCatalog ? (
+                            <Input
+                              type="number"
+                              min={1}
+                              max={1000000}
+                              value={draftPrice}
+                              aria-label={`Price for ${prod.name}`}
+                              onChange={(e) =>
+                                setEditingPrice((prev) => ({
+                                  ...prev,
+                                  [prod.id]: e.target.value,
+                                }))
+                              }
+                              className="tabular h-9 w-24"
+                            />
+                          ) : (
+                            <span className="tabular font-sans text-sm font-semibold text-navy-deep">
+                              {formatMoney(prod.price, tenant.currencySymbol)}
+                            </span>
+                          )}
                         </TableCell>
                         <TableCell>
-                          <Input
-                            type="text"
-                            maxLength={40}
-                            value={draftTag}
-                            aria-label={`Tag for ${prod.name}`}
-                            onChange={(e) =>
-                              setEditingTag((prev) => ({
-                                ...prev,
-                                [prod.id]: e.target.value,
-                              }))
-                            }
-                            className="h-9 w-36"
-                          />
+                          {canEditCatalog ? (
+                            <Input
+                              type="text"
+                              maxLength={40}
+                              value={draftTag}
+                              aria-label={`Tag for ${prod.name}`}
+                              onChange={(e) =>
+                                setEditingTag((prev) => ({
+                                  ...prev,
+                                  [prod.id]: e.target.value,
+                                }))
+                              }
+                              className="h-9 w-36"
+                            />
+                          ) : (
+                            <span className="rounded-full border border-line bg-cream px-2.5 py-0.5 text-xs font-medium text-navy-deep">
+                              {prod.tag}
+                            </span>
+                          )}
                         </TableCell>
                         <TableCell>
                           <Can
@@ -1174,24 +1569,26 @@ export function AdminPortalPage() {
                               <Barcode className="h-3.5 w-3.5" aria-hidden="true" />
                               Label
                             </Button>
-                            <Button
-                              type="button"
-                              size="sm"
-                              variant={dirty ? "gold" : "outline"}
-                              disabled={!dirty || productMutation.isPending}
-                              onClick={() =>
-                                productMutation.mutate({
-                                  productId: prod.id,
-                                  patch: {
-                                    price: Number(draftPrice),
-                                    tag: draftTag.trim(),
-                                  },
-                                })
-                              }
-                            >
-                              <Check className="h-3.5 w-3.5" aria-hidden="true" />
-                              Save
-                            </Button>
+                            {canEditCatalog && (
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant={dirty ? "gold" : "outline"}
+                                disabled={!dirty || productMutation.isPending}
+                                onClick={() =>
+                                  productMutation.mutate({
+                                    productId: prod.id,
+                                    patch: {
+                                      price: Number(draftPrice),
+                                      tag: draftTag.trim(),
+                                    },
+                                  })
+                                }
+                              >
+                                <Check className="h-3.5 w-3.5" aria-hidden="true" />
+                                Save
+                              </Button>
+                            )}
                           </div>
                         </TableCell>
                       </TableRow>
@@ -1199,6 +1596,8 @@ export function AdminPortalPage() {
                   })}
                 </TableBody>
               </Table>
+                </>
+              )}
             </section>
           )}
 
@@ -1303,12 +1702,55 @@ export function AdminPortalPage() {
             </section>
           )}
 
+          {tab === "campaigns" && accessToken && (
+            <MarketingCampaignsPanel
+              tenantId={tenantId}
+              accessToken={accessToken}
+              products={catalogProducts}
+              onToast={showToast}
+            />
+          )}
+
+          {tab === "inbox" && accessToken && (
+            <UnifiedInboxPanel
+              tenantId={tenantId}
+              accessToken={accessToken}
+              onToast={showToast}
+            />
+          )}
+
+          {tab === "cod" && accessToken && (
+            <CodReconciliationPanel
+              tenantId={tenantId}
+              accessToken={accessToken}
+              onToast={showToast}
+            />
+          )}
+
+          {tab === "finance" && accessToken && (
+            <FinanceWorkspacePanel
+              tenantId={tenantId}
+              accessToken={accessToken}
+              onToast={showToast}
+            />
+          )}
+
+          {tab === "executive" && accessToken && (
+            <OwnerExecutivePanel
+              tenantId={tenantId}
+              accessToken={accessToken}
+              onToast={showToast}
+            />
+          )}
+
           {/* Team & Access Tab (Phase 2 Full CRUD + Audit Log) */}
           {tab === "users" && (
             <Can permission="users.manage">
               <TeamManagementPanel />
             </Can>
           )}
+            </div>
+          </div>
         </div>
       )}
 
@@ -1453,6 +1895,7 @@ export function AdminPortalPage() {
           )}
         </DialogContent>
       </Dialog>
+      </div>
     </div>
   );
 }

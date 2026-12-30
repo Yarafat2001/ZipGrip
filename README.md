@@ -1,7 +1,8 @@
 # ZipGrip Delivery
 
 A full-stack, multi-tenant storefront for **ZipGrip Delivery** - curated pantry, skincare, style,
-home, family and gifting finds dispatched same-day across Dhaka and Chattogram. The visual language
+home, family and gifting finds dispatched same-day from a city hub across **special delivery zones**
+(Dhaka Central Hub with 6 active zones at launch; Chattogram hub modeled for future rollout). The visual language
 is Direction 1, **"Dhaka Morning Parcel"**: warm paper surfaces, deep navy accents, a marigold
 highlight, editorial serif headlines and calm hairline details.
 
@@ -11,9 +12,11 @@ highlight, editorial serif headlines and calm hairline details.
   origin/port - Vite middleware in development, static `dist/` in production. It ships with
   **permanent PostgreSQL persistence** (`db/schema.sql` + `db/postgres.ts`, supporting external
   PostgreSQL 16/17 via `DATABASE_URL` + `pg.Pool` and zero-config on-disk embedded PostgreSQL via
-  `PGDATA_DIR=./data/pgdata`), Dhaka City special-zone operational routing (`ENABLE_MULTI_HUB=false`
-  by default for Dhaka-only launch), `Idempotency-Key` replay protection, singleflight `ETag`/`304`
-  caching, JWT auth, scrypt password hashing, rate limiting, and CSP/security headers. No mock API fallbacks.
+  `PGDATA_DIR=./data/pgdata`), Dhaka Central Hub special-zone operational routing (`ENABLE_MULTI_HUB=false`
+  by default for Dhaka-only launch), `Idempotency-Key` replay protection for orders and reviews,
+  revisioned singleflight `ETag`/`304` caching for public hub/catalog JSON with `Server-Timing`,
+  secondary lookup indexes, JWT auth, scrypt password hashing, rate limiting, and CSP/security headers.
+  No mock API fallbacks.
 
 > The original ASP.NET Core 9 backend (Vertical Slice Architecture, EF Core + SQLite) is kept under
 > `backend/` as a reference implementation. It is **not** required to run the storefront; the unified
@@ -27,8 +30,8 @@ highlight, editorial serif headlines and calm hairline details.
 | `src/` | SPA source: feature slices `catalog`, `bundles`, `checkout`, `tenant`, `auth`, `orders`, `wishlist`, `concierge`; shared UI and `lib/api`. |
 | `public/assets/` | 34 self-hosted WebP storefront images + `manifest.json` + `CREDITS.md`. |
 | `public/fonts/` | Self-hosted Instrument Sans and Newsreader WOFF2 subsets. |
-| `tests/api/server.test.ts` | 23 Node `node:test` HTTP integration tests that boot real server processes. |
-| `tests/e2e/storefront.spec.ts` | 13 Playwright + axe-core end-to-end tests (responsive, checkout, auth, admin, a11y). |
+| `tests/api/server.test.ts` | 28 Node `node:test` HTTP integration tests that boot real server processes. |
+| `tests/e2e/storefront.spec.ts` | 14 Playwright + axe-core end-to-end tests (responsive, checkout, auth, admin, a11y). |
 | `scripts/verify-media-ocr.mjs` | Media integrity + live decoding + brand OCR verification. |
 | `scripts/build-local-assets.mjs` | Reproducible WebP media pipeline (fetch/crop/compose, manifest + credits). |
 | `backend/` | Legacy .NET 9 API + its `xUnit` integration tests (`backend/ZipGrip.Api.Tests`). |
@@ -54,7 +57,10 @@ serves the SPA on port 3000 and the real API is mounted on the **same origin** u
 proxy or second server needed). If port 3000 is busy, set `PORT` or stop the other process.
 
 - Both tenants are seeded automatically: `zipgrip-dhaka` (default; 21 products, bundles enabled,
-  delivery 80/130) and `zipgrip-chattogram` (products 101-121, bundles disabled, delivery 90/140).
+  `hub_dhaka_central` "Dhaka Central Hub" with 6 active special zones: Gulshan–Banani–Baridhara ৳80,
+  Dhanmondi–Mohammadpur ৳80, Mirpur ৳90, Uttara ৳100, Motijheel ৳90, Badda ৳90, legacy fallback
+  fees 80/130) and `zipgrip-chattogram` (products 101-121, bundles disabled, Chattogram hub with
+  3 zones, legacy fallback fees 90/140).
 - The demo customer **`amina@zipgrip.com` / `StrongPass123!`** is seeded outside production by default
   (Atelier Gold, 2,450 points, seeded orders for quick reorder). In production mode the demo user is
   only seeded when `DEMO_USER_PASSWORD` (>= 8 chars) is set.
@@ -107,9 +113,12 @@ not work across replicas).
 | `zipgrip-dhaka` (default) | `amina@zipgrip.com` | `StrongPass123!` | Bundles enabled; 21 products; seeded orders/tracking samples. |
 | `zipgrip-chattogram` | register a new account from `/register` | - | Bundles disabled in tenant config; products 101-121. |
 
-The region switcher sits in the announcement bar on desktop/laptop (`lg+`) and in the navigation drawer
-on tablet/mobile. Changing regions re-themes CSS variables, reloads tenant config and switches to a
-separate per-tenant bag (`zipgrip_bag_v2:{tenantId}`); query results are isolated by `X-Tenant-Id`.
+With `ENABLE_MULTI_HUB=false` (default) the storefront is pinned to `zipgrip-dhaka`: the announcement
+bar shows the Dhaka special-zone badge instead of a region dropdown, stale saved tenant ids self-heal
+back to Dhaka, and checkout only offers Dhaka Central Hub zones. Set `ENABLE_MULTI_HUB=true` to bring
+back the region switcher (announcement bar on desktop, navigation drawer on mobile); switching regions
+re-themes CSS variables, reloads tenant config and switches to a separate per-tenant bag
+(`zipgrip_bag_v2:{tenantId}`); query results are isolated by `X-Tenant-Id`.
 
 ## Features at a glance
 
@@ -119,9 +128,14 @@ separate per-tenant bag (`zipgrip_bag_v2:{tenantId}`); query results are isolate
 - **Bag & wishlist:** persisted per tenant; the bag reconciles with `GET/PUT/DELETE /api/v1/cart`
   using `X-Cart-Id` and merges guest bags into a user cart on sign-in (`POST /api/v1/cart/merge`).
 - **Checkout:** server re-prices lines, applies promo codes (`WELCOME10`, `SAVE250`, `ZIPGRIP15`,
-  `FREESHIP`, `GIFT200`), delivery zones and gift wrap (signature ribbon + personalised card preview),
-  creates the order, clears the cart, and exposes order tracking with a timeline.
-- **Accounts:** `/login`, `/register`, `/forgot-password`, `/account` dashboard; access tokens stay in
+  `FREESHIP`, `GIFT200`), hub special-zone delivery (fee + ETA per zone, read-only hub city, hub
+  address/hours/cutoff summary), and gift wrap (signature ribbon + personalised card preview);
+  creates the order with a reusable `Idempotency-Key`, clears the cart, and exposes order tracking
+  with a timeline plus hub/zone confirmation.
+- **Accounts & auth showcase:** `/login`, `/register`, `/forgot-password`, `/account` dashboard keep
+  the modern two-column form UX; the left showcase is generated from `tenant.hub` (hub medallion with
+  animated routes to active special zones, zone operations reel, hub hours/cutoff/active-zone KPIs,
+  and a zone directory with live fees/ETAs). Mobile gets a compact hub strip. Access tokens stay in
   memory, a non-sensitive profile (`zipgrip_auth_session`) lives in localStorage, and the HttpOnly
   `zipgrip_refresh` cookie (`SameSite=Lax`, path `/api/v1/auth`) is exchanged for a fresh token on reload.
 - **Loyalty & reviews:** 1 point per BDT 1 (x1.5 Atelier Gold at 1,000+ points, x2 Maison Prive at
@@ -142,20 +156,35 @@ separate per-tenant bag (`zipgrip_bag_v2:{tenantId}`); query results are isolate
 All API routes are under `/api/v1` (plus two health probes). Tenant-scoped routes read `X-Tenant-Id`
 (default `zipgrip-dhaka`, validated against `/^[A-Za-z0-9_-]{1,64}$/`).
 
-- `GET /health/live`, `GET /health/ready`
-- `GET /api/v1/tenants`, `GET /api/v1/tenants/:tenantId/config`
+- `GET /health/live`, `GET /health/ready` (readiness includes hub city, active zone count and
+  `multiHubEnabled`; responses carry `X-Request-Id`, `X-Instance-Id` and `Server-Timing`)
+- `GET /api/v1/tenants`, `GET /api/v1/tenants/:tenantId/config` (tenant config includes `hub` with
+  zones, fees, ETA windows, operating hours, same-day cutoff, address, timezone and revision)
+- `GET /api/v1/hub` (active city hub + special-zone directory with its own `ETag`)
 - `GET /api/v1/products`, `GET /api/v1/products/:id`, `GET|POST /api/v1/products/:id/reviews`
 - `GET /api/v1/bundles`
 - `GET|PUT|DELETE /api/v1/cart`, `POST /api/v1/cart/merge`
 - `GET /api/v1/coupons`, `POST /api/v1/coupons/validate`
-- `POST /api/v1/orders`, `GET /api/v1/orders`, `GET /api/v1/orders/:orderNumber`
+- `POST /api/v1/orders` (accepts optional `zoneId` for hub special-zone pricing/ETA, or legacy
+  `inside_metro`/`outside_metro`; returns `hubName`, `deliveryZoneId`, `deliveryZoneName`,
+  `estimatedWindow`, `courierName`), `GET /api/v1/orders`, `GET /api/v1/orders/:orderNumber`
 - `POST /api/v1/auth/register`, `POST /api/v1/auth/login`, `POST /api/v1/auth/refresh`,
   `POST /api/v1/auth/logout`, `GET /api/v1/auth/me`, `GET /api/v1/auth/loyalty`,
   `POST /api/v1/auth/forgot-password`, `GET /api/v1/auth/oauth/providers`, OAuth callbacks
   (`/auth/callback`), plus `/api/v1/price-alerts`, `/api/v1/circle/subscribe`,
   `/api/v1/concierge/knowledge`, `/api/v1/concierge/chat`
 - Admin: `/api/v1/admin/bootstrap-status`, `POST /api/v1/admin/bootstrap`, `/api/v1/admin/overview`,
-  `/api/v1/admin/orders`, `/api/v1/admin/users`, product PATCH and order/user mutations (RBAC-gated)
+  `/api/v1/admin/orders`, `/api/v1/admin/users`, `PATCH /api/v1/admin/hub/zones/:zoneId` (fee/ETA/
+  active toggles; bumps the hub revision and ETag), product PATCH and order/user mutations (RBAC-gated)
+
+**Caching & idempotency:** public catalog/hub JSON (`/api/v1/hub`, `/api/v1/products`,
+`/api/v1/products/:id`, `/api/v1/bundles`, `/api/v1/coupons`, reviews) is served through a revisioned
+in-memory cache with strong `ETag`/`If-None-Match` `304` responses, request coalescing (singleflight)
+for concurrent misses, and `Server-Timing` metadata; product PATCH bumps `catalogRevision` and zone
+PATCH bumps `hubRevision`, invalidating the respective ETags. `Idempotency-Key` (8–128 URL-safe chars)
+is supported on `POST /api/v1/orders` and `POST /api/v1/products/:id/reviews`: identical replays return
+the stored 2xx response with `Idempotency-Replayed: true`, a different payload under the same key
+returns `409`, and records persist with `DATA_FILE` / PostgreSQL.
 
 Error responses use `application/problem+json`. Rate limits per client IP (fixed one-minute window,
 swept and capped): sensitive auth (`register`/`login`/`forgot-password`/`bootstrap`) 30, auth reads/
@@ -175,7 +204,9 @@ concierge 120. `429` responses include `Retry-After`.
 - **Compression:** `compression` middleware gzips/deflates text responses over 1 KB (HTML, JS, CSS,
   JSON, SVG) and sets `Vary: Accept-Encoding`; pre-compressed WebP/JPEG images are skipped.
 - **Caching:** hashed `/assets/*` are immutable for a year; images/fonts under `/assets` and `/fonts`
-  cache for 7 days; `index.html` requires revalidation; API responses use `no-store`/`no-cache`.
+  cache for 7 days; `index.html` requires revalidation; private API responses use `no-store`/`no-cache`;
+  public hub/catalog reads use `no-cache` with validated `ETag`/`304` revalidation through the
+  singleflight cache.
 - **Input handling:** JSON body limit 256 KB (oversized -> `413`), malformed JSON -> `400`, no stack
   traces on `500`, control characters stripped from admin product patches, atomic PATCH validation.
 - **Auth tokens:** JWT header/claims are validated (alg `HS256`, typ, exp, sub, role, tenant),
@@ -185,10 +216,12 @@ concierge 120. `429` responses include `Retry-After`.
   disabled"). Set `ADMIN_EMAIL`/`ADMIN_PASSWORD` at startup (closes bootstrap), or provide
   `ADMIN_BOOTSTRAP_TOKEN` (>= 16 chars) to allow a token-guarded one-time claim. Development keeps
   open local bootstrap for convenience.
-- **Persistence:** without `DATA_FILE` all state is in memory and resets on restart. With `DATA_FILE`,
-  state is loaded before seeding (persisted users/orders are not overwritten by demo seeds), saved
-  debounced (250 ms) with a 30 s safety-net interval and flushed on shutdown. Treat the file as
-  sensitive (it contains password hashes and order data).
+- **Persistence:** without `DATA_FILE`/PostgreSQL all state is in memory and resets on restart. With
+  `DATA_FILE`, state (including hub zone overrides and idempotency records) is loaded before seeding
+  (persisted users/orders are not overwritten by demo seeds), saved debounced (250 ms) with a 30 s
+  safety-net interval and flushed on shutdown. With PostgreSQL (`DATABASE_URL` or `PGDATA_DIR`) the
+  same state is stored durably with indexed lookups (`db/schema.sql` + `db/postgres.ts`). Treat data
+  files as sensitive (they contain password hashes and order data).
 
 ## Tests and verification
 
@@ -197,8 +230,8 @@ Run from the repository root.
 | Command | What it verifies | Prerequisites |
 | --- | --- | --- |
 | `npm run typecheck` | `tsc --noEmit` (strict, `noUncheckedIndexedAccess`, unused-symbol checks). | - |
-| `npm run test:api` | **23** backend integration tests that boot real `server.ts` processes on ephemeral ports: health/tenants, tenant isolation + header validation, SPA headers/cache/404s, malformed JSON/oversized/cross-origin requests, proxy spoofing, JWT tampering, auth login/refresh rotation/logout/register, guest cart CRUD + merge + order lifecycle, review verification + one-time bonus, loyalty tier multipliers, price/restock alerts, newsletter/concierge fallback/search, admin bootstrap token, RBAC, atomic product PATCH, fulfillment, role changes/last-admin, `DATA_FILE` persistence across restart, production defaults (no demo seed/no open bootstrap), env-seeded admin, development mode, and auth rate limiting/proxy trust. | None; no running server needed (~20 s). |
-| `npm run test:e2e` | Builds the SPA, starts the production server (`npm run preview`) on `127.0.0.1:3000` with test env (`JWT_SIGNING_KEY`, `DEMO_USER_PASSWORD=StrongPass123!`, `ALLOW_ADMIN_BOOTSTRAP=true`), then runs **13** Playwright tests: 3 viewport sweeps (`375x812`, `768x1024`, `1280x720`) for hero/CTA, skip link, overflow, decoded WebP media, catalog/product pages and home axe audit; real API catalog + bundles + tenant switching + per-tenant bags; catalog filters/search; bag persistence across reload; checkout validation, promo, gift wrap, server pricing, bag clear; auth validation/login/refresh cookie/profile VIP/sign-out/register; wishlist; order tracking; concierge fallback + knowledge tab; admin first-run claim + tabs; axe WCAG 2 A/AA audits of catalog, cart drawer, checkout, auth page and mobile menu. | Chromium installed. Port 3000 free (or it reuses an existing server when not `CI`). |
+| `npm run test:api` | **28** backend integration tests that boot real `server.ts` processes on ephemeral ports: health/tenants, tenant isolation + header validation, SPA headers/cache/404s, malformed JSON/oversized/cross-origin requests, proxy spoofing, JWT tampering, auth login/refresh rotation/logout/register, guest cart CRUD + merge + order lifecycle, review verification + one-time bonus, loyalty tier multipliers, price/restock alerts, newsletter/concierge fallback/search, admin bootstrap token, RBAC, atomic product PATCH, fulfillment, role changes/last-admin, Dhaka special-zone hub + `/api/v1/hub` ETag/304 + product review order idempotency replay/409 + legacy order compatibility + catalog ETag invalidation on PATCH + admin zone PATCH, multi-hub flag, PostgreSQL persistence/index audit across restart, opt-in 4-role test accounts + Team CRUD/stock/audit guards, `DATA_FILE` persistence across restart, production defaults (no demo seed/no open bootstrap), env-seeded admin, development mode, and auth rate limiting/proxy trust. | None; no running server needed (~60 s). |
+| `npm run test:e2e` | Builds the SPA, starts the production server (`npm run preview`) on `127.0.0.1:3000` with test env (`JWT_SIGNING_KEY`, `DEMO_USER_PASSWORD=StrongPass123!`, `ALLOW_ADMIN_BOOTSTRAP=true`), then runs **14** Playwright tests: 3 viewport sweeps (`375x812`, `768x1024`, `1280x720`) for hero/CTA, skip link, overflow, decoded WebP media, catalog/product pages and home axe audit; real API catalog + bundles + Dhaka special-zone badge + stale-tenant self-heal + per-tenant bags; catalog filters/search; bag persistence across reload; checkout hub summary, read-only Dhaka city, zone selection, validation, promo, gift wrap, server pricing, idempotent order confirmation with hub/zone, bag clear; auth hub showcase (Dhaka Central Hub + live zone directory), validation/login/refresh cookie/profile VIP/sign-out/register; wishlist; order tracking; concierge fallback + knowledge tab; admin first-run claim + tabs; axe WCAG 2 A/AA audits of catalog, cart drawer, checkout, auth page and mobile menu. | Chromium installed. Port 3000 free (or it reuses an existing server when not `CI`). |
 | `npm run build && npm run test:media` | Media integrity: 34 RIFF/WEBP assets decode (sharp agrees), manifest/credits present, referenced `/assets/...` paths resolve, seeded slugs have product images, all manifest assets serve `200 image/webp` from the unified production server on port `4179` (isolated throwaway env), every `<img>` on home/catalog/product decodes, and OCR confirms the `ZIPGRIP.DELIVERY` header lockup while flagging typos/third-party trademarks. | Built `dist/`; port 4179 free. |
 | `npm run test:lhci` | Lighthouse CI (desktop preset) on `/` and `/shop`; asserts accessibility >= 0.95, best-practices, LCP <= 2.5 s, CLS <= 0.1, byte weight budget and zero console errors. | Production server already running on `http://127.0.0.1:3000` (e.g. `HOST=127.0.0.1 PORT=3000 JWT_SIGNING_KEY=<32+ chars> npm run preview`). |
 | `npm run test:api:dotnet` | Legacy .NET 9 integration tests (`backend/ZipGrip.Api.Tests`, `WebApplicationFactory` + throwaway SQLite). | .NET 9 SDK. |
@@ -245,8 +278,18 @@ terms on the adapted files, and Unsplash photos are credited for provenance.
   profile for retry.
 - **Cart:** per-tenant `zipgrip_bag_v2:{tenantId}` plus `X-Cart-Id` persisted in localStorage, with
   optimistic updates serialized through a request queue and reconciled with `GET /api/v1/cart`.
-  Checkout posts to `/api/v1/orders`; the server re-prices lines, applies promo/delivery/gift wrap, and
-  clears the cart.
+  Checkout posts to `/api/v1/orders`; the server re-prices lines, applies promo/zone delivery/gift wrap,
+  and clears the cart. A stable `Idempotency-Key` is reused per checkout payload signature so retries or
+  double-clicks never duplicate orders.
+- **Hub-driven storefront surfaces:** shared helpers in `src/lib/api/catalogMeta.ts`
+  (`getActiveHubZones`, `findActiveHubZone`, `getMinActiveZoneFee`, `formatZoneEta`) feed the auth
+  showcase, product detail/quick view fulfillment copy, cart drawer, checkout zone cards, and account
+  dashboard from `tenant.hub`; changing hub/zone data on the server updates every surface without
+  copy edits.
+- **Catalog reliability:** `CatalogPage` fetches all tenant products once under the shared
+  `["products", tenantId]` query key and filters category/subcategory/search client-side, while
+  product detail uses catalog placeholder data and shares cache with quick view/cart, eliminating
+  duplicate per-filter refetches and pop-in.
 - **Offline/perf hygiene:** TanStack Query caching (no focus refetch, client errors not retried),
   lazy-loaded images with width/height set, self-hosted fonts preloaded, eager route modules to avoid
   loading-fallback layout shifts. No third-party runtime requests remain on the storefront.
@@ -261,9 +304,20 @@ terms on the adapted files, and Unsplash photos are credited for provenance.
   JSON returns `400`, payloads over 256 KB return `413`, unexpected errors return a generic `500`.
 - **Rate limiting:** in-memory fixed-window limiters with periodic sweep and max-entry cap to avoid
   unbounded growth; client IP is taken from the socket unless `TRUST_PROXY` is configured.
-- **Performance:** in-memory maps for O(1) lookups, ETag/Last-Modified through Express static, and
-  on-the-fly gzip/deflate compression for text responses over 1 KB (a CDN/reverse proxy can still
-  add Brotli at the edge).
+- **Hub & special-zone model:** `TenantConfigDto.hub` carries the city hub (`id`, `name`, `city`,
+  `regionLabel`, `address`, `timezone`, `operatingHours`, `sameDayCutoff`, `active`, `revision`,
+  `zones`), and each zone carries `id`, `name`, `areas`, `deliveryFee`, `etaMinMinutes`,
+  `etaMaxMinutes`, `active`. `zipgrip-dhaka` launches with `hub_dhaka_central` (6 active zones);
+  `zipgrip-chattogram` has a seeded hub for future rollout. Zone edits through
+  `PATCH /api/v1/admin/hub/zones/:zoneId` persist (snapshot/PostgreSQL) and bump revision/ETag.
+  `ENABLE_MULTI_HUB` gates multi-city switching (`multi_hub_enabled`), while Dhaka-only mode pins the
+  storefront and checkout to the Dhaka hub. Sub-zones are intentionally out of scope but the zone
+  contract is the extension point.
+- **Performance:** in-memory maps plus secondary indexes (product lookup by tenant/slug/id, order
+  lookup by number/user/status, idempotency store) for O(1) reads without N+1 scans; revisioned
+  singleflight cache with strong ETags and `304` responses for public JSON; `Server-Timing` header on
+  responses; ETag/Last-Modified through Express static; on-the-fly gzip/deflate compression for text
+  responses over 1 KB (a CDN/reverse proxy can still add Brotli at the edge).
 
 ### Performance snapshot (Lighthouse CI, desktop preset)
 

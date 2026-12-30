@@ -5,37 +5,23 @@ import {
   BarChart3,
   Check,
   MapPin,
+  Megaphone,
+  MessageSquare,
   Package,
+  Receipt,
   ShieldCheck,
   ShoppingBag,
   Users,
 } from "lucide-react";
 import {
   fetchAdminOverview,
+  formatPermissionLabel,
   formatRoleLabel,
-  type Permission,
 } from "@/lib/api/admin";
 import { getActiveHubZones } from "@/lib/api/catalogMeta";
 import { formatMoney } from "@/lib/utils";
 import { useTenant } from "@/features/tenant/TenantContext";
 import { useAuth } from "./AuthContext";
-
-const PERMISSION_LABELS: Partial<Record<Permission, string>> = {
-  "orders.read": "View all storefront orders",
-  "orders.note": "Add order notes & customer updates",
-  "tickets.manage": "Manage support inquiries & tickets",
-  "customers.read": "View customer profiles & Circle subscribers",
-  "refunds.request": "Submit threshold-capped refund requests",
-  "catalog.write": "Edit catalog pricing, tags & availability",
-  "inventory.write": "Adjust live stock quantities & thresholds",
-  "orders.fulfill": "Advance order fulfillment & courier dispatch",
-  "bundles.manage": "Manage curated bundles & Dhaka delivery zones",
-  "staff.view": "Inspect store performance & SLA metrics",
-  "users.manage": "Invite, edit, suspend & remove team accounts",
-  "roles.manage": "Assign role presets & custom capabilities",
-  "settings.write": "Update storefront operational settings",
-  "audit.read": "Review immutable security & stock audit trail",
-};
 
 interface StaffProfilePanelProps {
   enabled: boolean;
@@ -54,12 +40,17 @@ export function StaffProfilePanel({ enabled, onNavigate }: StaffProfilePanelProp
   const token = user ? getAccessToken() : null;
 
   const canOverview = Boolean(
-    user && token && (hasPermission("analytics:read") || hasPermission("orders:read:all"))
+    user && token && (hasPermission("staff.view") || hasPermission("orders.read"))
   );
-  const canOrders = hasPermission("orders:read:all");
-  const canCatalog = hasPermission("catalog:write");
-  const canAnalytics = hasPermission("analytics:read");
-  const canUsers = hasPermission("users:read");
+  const canExecutive = hasPermission("analytics.executive.view");
+  const canCatalog = hasPermission("catalog.write") || hasPermission("inventory.write");
+  const canCampaigns = hasPermission("bundles.manage");
+  const canInbox = hasPermission("tickets.manage");
+  const canOrders = hasPermission("orders.read");
+  const canZones = hasPermission("bundles.manage");
+  const canCod = hasPermission("cod.collection.record") || hasPermission("finance.reconcile");
+  const canFinance = hasPermission("finance.transactions.view");
+  const canUsers = hasPermission("users.manage");
 
   const overviewQuery = useQuery({
     queryKey: ["admin-overview", tenantId, user?.userId, user?.role],
@@ -83,13 +74,44 @@ export function StaffProfilePanel({ enabled, onNavigate }: StaffProfilePanelProp
     testId: string;
   }> = [];
 
-  if (canOverview) {
+  if (canExecutive) {
     quickLinks.push({
-      to: "/admin?tab=overview",
-      label: "Store Analytics & Overview",
-      meta: overview ? `${overview.totalOrders} orders tracked` : "Live store metrics",
+      to: "/admin?tab=executive",
+      label: "Executive Intelligence",
+      meta: "Cross-department KPIs & approvals",
       icon: BarChart3,
-      testId: "staff-shortcut-overview",
+      testId: "staff-shortcut-executive",
+    });
+  }
+  if (canCatalog) {
+    quickLinks.push({
+      to: "/admin?tab=catalog",
+      label: hasPermission("catalog.write") ? "Commercial & Catalog" : "Stock & Warehouse",
+      meta: overview
+        ? overview.outOfStockCount > 0
+          ? `${overview.outOfStockCount} out of stock · ${overview.totalProducts} SKUs`
+          : `${overview.inStockCount}/${overview.totalProducts} SKUs in stock`
+        : "Edit pricing & availability",
+      icon: Package,
+      testId: "staff-shortcut-catalog",
+    });
+  }
+  if (canCampaigns) {
+    quickLinks.push({
+      to: "/admin?tab=campaigns",
+      label: "Marketing Campaigns",
+      meta: "Commercial-gated demand generation",
+      icon: Megaphone,
+      testId: "staff-shortcut-campaigns",
+    });
+  }
+  if (canInbox) {
+    quickLinks.push({
+      to: "/admin?tab=inbox",
+      label: "Unified Inbox",
+      meta: "Customer replies & draft orders",
+      icon: MessageSquare,
+      testId: "staff-shortcut-inbox",
     });
   }
   if (canOrders) {
@@ -105,24 +127,31 @@ export function StaffProfilePanel({ enabled, onNavigate }: StaffProfilePanelProp
       testId: "staff-shortcut-orders",
     });
   }
-  if (canCatalog) {
-    quickLinks.push({
-      to: "/admin?tab=catalog",
-      label: "Catalog Pricing & Stock",
-      meta: overview
-        ? overview.outOfStockCount > 0
-          ? `${overview.outOfStockCount} out of stock · ${overview.totalProducts} SKUs`
-          : `${overview.inStockCount}/${overview.totalProducts} SKUs in stock`
-        : "Edit pricing & availability",
-      icon: Package,
-      testId: "staff-shortcut-catalog",
-    });
+  if (canZones) {
     quickLinks.push({
       to: "/admin?tab=zones",
       label: "Dhaka Delivery Zones",
       meta: `${activeZones.length} of ${totalZones} special zones active`,
       icon: MapPin,
       testId: "staff-shortcut-zones",
+    });
+  }
+  if (canCod) {
+    quickLinks.push({
+      to: "/admin?tab=cod",
+      label: "COD Settlement",
+      meta: "Courier collection & bank remittance",
+      icon: Receipt,
+      testId: "staff-shortcut-cod",
+    });
+  }
+  if (canFinance) {
+    quickLinks.push({
+      to: "/admin?tab=finance",
+      label: "Finance & P&L",
+      meta: "Revenue, COGS & operating expenses",
+      icon: Receipt,
+      testId: "staff-shortcut-finance",
     });
   }
   if (canUsers) {
@@ -137,7 +166,7 @@ export function StaffProfilePanel({ enabled, onNavigate }: StaffProfilePanelProp
 
   return (
     <div className="space-y-5" data-testid="staff-profile-panel">
-      {/* Executive Role & Live Store Telemetry Card */}
+      {/* Executive Role & Role-Scoped Telemetry Card */}
       <div className="relative overflow-hidden rounded-2xl border border-[#f0c400]/28 bg-gradient-to-br from-[#0c1d3e] via-[#102a5e] to-[#0a1630] p-5 text-[#fdfbf7] shadow-[0_14px_36px_rgba(10,22,48,0.24)]">
         <div
           aria-hidden="true"
@@ -150,12 +179,12 @@ export function StaffProfilePanel({ enabled, onNavigate }: StaffProfilePanelProp
               <ShieldCheck className="h-3.5 w-3.5 text-[#f0c400]" strokeWidth={1.85} aria-hidden="true" />
               Operations Access · {tenant.regionLabel}
             </p>
-            <h3 className="mt-1.5 font-serif text-[26px] font-medium leading-tight tracking-[-0.015em] text-[#fdfbf7]">
+            <h3 className="mt-1.5 font-serif text-[24px] font-medium leading-tight tracking-[-0.015em] text-[#fdfbf7]">
               {formatRoleLabel(user.role)}
             </h3>
           </div>
 
-          {canAnalytics && overview?.totalRevenue != null ? (
+          {(canExecutive || canFinance) && overview?.totalRevenue != null ? (
             <div className="text-left sm:text-right">
               <p className="tabular font-sans text-2xl font-bold leading-none text-[#f0c400]">
                 {formatMoney(overview.totalRevenue, tenant.currencySymbol)}
@@ -165,37 +194,43 @@ export function StaffProfilePanel({ enabled, onNavigate }: StaffProfilePanelProp
           ) : (
             <div className="text-left sm:text-right">
               <p className="tabular font-sans text-2xl font-bold leading-none text-[#f0c400]">
-                {overview ? overview.pendingOrders : "—"}
+                {quickLinks.length}
               </p>
-              <p className="mt-1 text-[11px] text-[#e6e0d4]/85">Pending dispatch</p>
+              <p className="mt-1 text-[11px] text-[#e6e0d4]/85">Active modules</p>
             </div>
           )}
         </div>
 
-        {/* Live 2x2 Operational Telemetry */}
+        {/* Role-Scoped 2-col Operational Telemetry */}
         <dl className="relative mt-4 grid grid-cols-2 gap-2.5 border-t border-white/15 pt-4">
+          {canCatalog && (
+            <div className="rounded-xl bg-white/8 px-3 py-2">
+              <dt className="text-[11px] text-[#e6e0d4]/80">Catalog stock</dt>
+              <dd className="tabular mt-0.5 text-sm font-semibold text-[#fdfbf7]">
+                {overview ? `${overview.inStockCount} / ${overview.totalProducts} live` : "Loading…"}
+              </dd>
+            </div>
+          )}
+          {canOrders && (
+            <div className="rounded-xl bg-white/8 px-3 py-2">
+              <dt className="text-[11px] text-[#e6e0d4]/80">Active orders</dt>
+              <dd className="tabular mt-0.5 text-sm font-semibold text-[#fdfbf7]">
+                {overview ? `${overview.pendingOrders} pending / ${overview.totalOrders}` : "Loading…"}
+              </dd>
+            </div>
+          )}
+          {canZones && (
+            <div className="rounded-xl bg-white/8 px-3 py-2">
+              <dt className="text-[11px] text-[#e6e0d4]/80">Dhaka zones</dt>
+              <dd className="tabular mt-0.5 text-sm font-semibold text-[#f8de73]">
+                {activeZones.length} / {totalZones} active
+              </dd>
+            </div>
+          )}
           <div className="rounded-xl bg-white/8 px-3 py-2">
-            <dt className="text-[11px] text-[#e6e0d4]/80">Active orders</dt>
+            <dt className="text-[11px] text-[#e6e0d4]/80">Authorised scope</dt>
             <dd className="tabular mt-0.5 text-sm font-semibold text-[#fdfbf7]">
-              {overview ? `${overview.pendingOrders} pending / ${overview.totalOrders}` : "Loading…"}
-            </dd>
-          </div>
-          <div className="rounded-xl bg-white/8 px-3 py-2">
-            <dt className="text-[11px] text-[#e6e0d4]/80">Catalog stock</dt>
-            <dd className="tabular mt-0.5 text-sm font-semibold text-[#fdfbf7]">
-              {overview ? `${overview.inStockCount} / ${overview.totalProducts} live` : "Loading…"}
-            </dd>
-          </div>
-          <div className="rounded-xl bg-white/8 px-3 py-2">
-            <dt className="text-[11px] text-[#e6e0d4]/80">Dhaka zones</dt>
-            <dd className="tabular mt-0.5 text-sm font-semibold text-[#f8de73]">
-              {activeZones.length} / {totalZones} active
-            </dd>
-          </div>
-          <div className="rounded-xl bg-white/8 px-3 py-2">
-            <dt className="text-[11px] text-[#e6e0d4]/80">Circle members</dt>
-            <dd className="tabular mt-0.5 text-sm font-semibold text-[#fdfbf7]">
-              {overview?.subscriberCount != null ? overview.subscriberCount : "—"}
+              {user.permissions.filter((p) => p.includes(".")).length} capabilities
             </dd>
           </div>
         </dl>
@@ -256,7 +291,7 @@ export function StaffProfilePanel({ enabled, onNavigate }: StaffProfilePanelProp
               {list.map((perm) => (
                 <li key={perm} className="flex items-start gap-2">
                   <Check className="mt-0.5 h-3.5 w-3.5 shrink-0 text-gold-text" strokeWidth={2.2} aria-hidden="true" />
-                  <span>{PERMISSION_LABELS[perm] ?? perm}</span>
+                  <span>{formatPermissionLabel(perm)}</span>
                 </li>
               ))}
             </ul>

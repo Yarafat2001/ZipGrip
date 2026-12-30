@@ -115,7 +115,7 @@ export function TeamManagementPanel() {
   const [inviteOpen, setInviteOpen] = useState(false);
   const [inviteName, setInviteName] = useState("");
   const [inviteEmail, setInviteEmail] = useState("");
-  const [inviteRole, setInviteRole] = useState<UserRole>("support");
+  const [inviteRole, setInviteRole] = useState<UserRole>("customer_service");
   const [inviteStatus, setInviteStatus] = useState<"active" | "invited">("invited");
   const [invitePassword, setInvitePassword] = useState("");
   const [inviteOverrides, setInviteOverrides] = useState<Permission[]>([]);
@@ -184,7 +184,7 @@ export function TeamManagementPanel() {
       setInviteOpen(false);
       setInviteName("");
       setInviteEmail("");
-      setInviteRole("support");
+      setInviteRole("customer_service");
       setInviteStatus("invited");
       setInvitePassword("");
       setInviteOverrides([]);
@@ -327,7 +327,9 @@ export function TeamManagementPanel() {
   };
 
   const isLastActiveAdmin = (acct: AdminUserDto) =>
-    acct.role === "admin" && (acct.status ?? "active") === "active" && activeAdminCount <= 1;
+    (acct.capabilityOverrides?.includes("users.manage") ?? false) &&
+    (acct.status ?? "active") === "active" &&
+    activeAdminCount <= 1;
 
   return (
     <section className="mt-6 space-y-6" data-testid="team-management-panel">
@@ -387,9 +389,12 @@ export function TeamManagementPanel() {
         >
           <option value="all">All roles</option>
           <option value="customer">Customer</option>
-          <option value="support">Support Staff</option>
-          <option value="manager">Store Manager</option>
-          <option value="admin">Administrator</option>
+          <option value="commercial_sourcing">Commercial / Sourcing</option>
+          <option value="bd_marketing">BD / Marketing</option>
+          <option value="customer_service">Customer Service</option>
+          <option value="order_management">Order Management</option>
+          <option value="operations_inventory">Ops / Inventory</option>
+          <option value="logistics_finance">Logistics / Finance</option>
         </select>
         <select
           aria-label="Filter by account status"
@@ -489,7 +494,15 @@ export function TeamManagementPanel() {
                         }
                         className="h-9 rounded-lg border border-line-strong bg-paper px-3 font-sans text-xs font-semibold text-navy-deep focus:outline-2 focus:outline-navy disabled:cursor-not-allowed disabled:opacity-60"
                       >
-                        {(["customer", "support", "manager", "admin"] as const).map((r) => (
+                        {([
+                          "customer",
+                          "commercial_sourcing",
+                          "bd_marketing",
+                          "customer_service",
+                          "order_management",
+                          "operations_inventory",
+                          "logistics_finance",
+                        ] as const).map((r) => (
                           <option key={r} value={r}>
                             {formatRoleLabel(r)}
                           </option>

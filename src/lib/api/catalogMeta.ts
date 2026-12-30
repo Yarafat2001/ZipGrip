@@ -10,6 +10,12 @@ export type Product = components["schemas"]["ProductDto"] & {
   lowStockThreshold?: number;
   availableQty?: number;
   stockStatus?: StockStatus;
+  landedCost?: number;
+  marginPct?: number;
+  supplierName?: string;
+  moq?: number;
+  leadTimeDays?: number;
+  offerReady?: boolean;
 };
 
 export function getProductAvailableQty(product: Product): number {

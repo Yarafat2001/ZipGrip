@@ -5,7 +5,6 @@ import { Search, SlidersHorizontal, X } from "lucide-react";
 import { fetchProducts } from "@/lib/api/client";
 import { CATEGORIES, HERO_MEDIA, productQueryKey } from "@/lib/api/catalogMeta";
 import {
-  ARTISAN_MATERIALS,
   GOLD_FINISHES,
   PRICE_PRESETS,
   SORT_OPTIONS,
@@ -14,7 +13,6 @@ import {
   countFacetOptions,
   isCatalogSortId,
   parseFilterStateFromParams,
-  type ArtisanMaterialId,
   type CatalogFilterState,
   type CatalogSortId,
   type GoldFinishId,
@@ -122,13 +120,10 @@ export function CatalogPage() {
     });
   };
 
-  const handleToggleMaterial = (id: ArtisanMaterialId) => {
+  const handleToggleInStockOnly = () => {
     updateParams((next) => {
-      const current = new Set(filters.materials);
-      if (current.has(id)) current.delete(id);
-      else current.add(id);
-      if (current.size > 0) next.set("mat", [...current].join(","));
-      else next.delete("mat");
+      if (filters.inStockOnly) next.delete("stock");
+      else next.set("stock", "1");
     });
   };
 
@@ -175,19 +170,17 @@ export function CatalogPage() {
       next.delete("price");
       next.delete("min");
       next.delete("max");
+      next.delete("stock");
     });
   };
 
   const activeChips: Array<{ key: string; label: string; onRemove: () => void }> = [];
-  for (const matId of filters.materials) {
-    const meta = ARTISAN_MATERIALS.find((m) => m.id === matId);
-    if (meta) {
-      activeChips.push({
-        key: `mat-${matId}`,
-        label: meta.label,
-        onRemove: () => handleToggleMaterial(matId),
-      });
-    }
+  if (filters.inStockOnly) {
+    activeChips.push({
+      key: "stock-only",
+      label: "In stock only",
+      onRemove: handleToggleInStockOnly,
+    });
   }
   for (const finId of filters.finishes) {
     const meta = GOLD_FINISHES.find((f) => f.id === finId);
@@ -334,8 +327,10 @@ export function CatalogPage() {
           <CatalogFilterSidebar
             filters={filters}
             facetCounts={facetCounts}
+            inStockCount={baseProducts.filter((p) => p.inStock).length}
+            totalCount={baseProducts.length}
             currencySymbol={tenant.currencySymbol}
-            onToggleMaterial={handleToggleMaterial}
+            onToggleInStockOnly={handleToggleInStockOnly}
             onToggleFinish={handleToggleFinish}
             onSelectPricePreset={handleSelectPricePreset}
             onCustomPriceChange={handleCustomPriceChange}
@@ -494,15 +489,17 @@ export function CatalogPage() {
               Filters &amp; sort
             </DialogTitle>
             <DialogDescription className="mt-0.5 text-xs text-muted">
-              Refine by artisan material, gold finish, or price range
+              Refine by availability, finish, or price range
             </DialogDescription>
           </div>
           <div className="flex-1 overflow-y-auto px-6 py-5">
             <CatalogFilterSidebar
               filters={filters}
               facetCounts={facetCounts}
+              inStockCount={baseProducts.filter((p) => p.inStock).length}
+              totalCount={baseProducts.length}
               currencySymbol={tenant.currencySymbol}
-              onToggleMaterial={handleToggleMaterial}
+              onToggleInStockOnly={handleToggleInStockOnly}
               onToggleFinish={handleToggleFinish}
               onSelectPricePreset={handleSelectPricePreset}
               onCustomPriceChange={handleCustomPriceChange}

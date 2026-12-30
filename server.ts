@@ -14,6 +14,9 @@ import {
   type PgAuditLogRecord,
   type PgStateSnapshot,
 } from "./db/postgres.ts";
+import { opsEngine } from "./src/server/opsEngine.ts";
+import { registerOpsRoutes } from "./src/server/opsRoutes.ts";
+import { registerProductMasterRoutes, saveValidatedProductImage } from "./src/server/productMasterRoutes.ts";
 
 // Load local environment variables from `.env` (Node's built-in loader, no extra dependency).
 // Variables already present in the process environment always take precedence.
@@ -109,6 +112,11 @@ interface ProductRecord {
   categoryId: string;
   subcategory: string;
   price: number;
+  landedCost?: number;
+  supplierName?: string;
+  moq?: number;
+  leadTimeDays?: number;
+  offerReady?: boolean;
   tag: string;
   imageUrl: string;
   description: string;
@@ -136,7 +144,18 @@ interface CartLineDto {
   quantity: number;
 }
 
-type UserRole = "customer" | "support" | "manager" | "admin";
+type UserRole =
+  | "customer"
+  | "commercial_sourcing"
+  | "bd_marketing"
+  | "marketing"
+  | "customer_service"
+  | "order_management"
+  | "operations_inventory"
+  | "logistics"
+  | "logistics_finance"
+  | "finance"
+  | "owner";
 
 type Permission =
   | "orders:read:all"
@@ -159,11 +178,69 @@ type Permission =
   | "users.manage"
   | "roles.manage"
   | "settings.write"
-  | "audit.read";
+  | "audit.read"
+  | "products.view"
+  | "products.create"
+  | "products.update"
+  | "suppliers.manage"
+  | "costing.calculate"
+  | "pricing.propose"
+  | "pricing.approve"
+  | "offers.manage"
+  | "campaigns.create"
+  | "campaigns.update"
+  | "campaigns.activate"
+  | "campaigns.pause"
+  | "marketing.analytics.view"
+  | "inbox.view_assigned"
+  | "inbox.reply"
+  | "customers.view_assigned"
+  | "leads.create"
+  | "draft_orders.create"
+  | "orders.verify"
+  | "orders.confirm"
+  | "orders.hold"
+  | "orders.release_for_fulfilment"
+  | "inventory.view"
+  | "inventory.receive"
+  | "inventory.count"
+  | "inventory.reserve"
+  | "inventory.adjust_request"
+  | "warehouse.pick"
+  | "warehouse.qc"
+  | "warehouse.pack"
+  | "dispatch.handover.record"
+  | "shipments.book"
+  | "shipments.track"
+  | "shipments.update"
+  | "shipments.exceptions.manage"
+  | "cod.collection.record"
+  | "finance.transactions.view"
+  | "finance.reconciliation.prepare"
+  | "finance.reconcile"
+  | "finance.expenses.manage"
+  | "finance.refunds.approve"
+  | "finance.profitability.view"
+  | "analytics.executive.view"
+  | "approvals.view"
+  | "approvals.authorise"
+  | "business.reports.view";
 
 type UserStatus = "active" | "invited" | "suspended";
 
-const VALID_ROLES: readonly UserRole[] = ["customer", "support", "manager", "admin"];
+const VALID_ROLES: readonly UserRole[] = [
+  "customer",
+  "commercial_sourcing",
+  "bd_marketing",
+  "marketing",
+  "customer_service",
+  "order_management",
+  "operations_inventory",
+  "logistics",
+  "logistics_finance",
+  "finance",
+  "owner",
+];
 const VALID_USER_STATUSES: readonly UserStatus[] = ["active", "invited", "suspended"];
 const STOCK_ADJUST_REASONS = ["Restock", "Damage", "Correction", "Return"] as const;
 type StockAdjustReason = (typeof STOCK_ADJUST_REASONS)[number];
@@ -197,14 +274,12 @@ const VALID_CAPABILITY_IDS = new Set<string>(CAPABILITY_CATALOG.map((c) => c.id)
 const CAPABILITY_ALIASES: Record<string, Permission[]> = {
   "orders:read:all": ["orders.read"],
   "orders.read": ["orders:read:all"],
-  "orders:update_status": ["orders.note", "orders.fulfill"],
-  "orders.note": ["orders:update_status"],
+  "orders:update_status": ["orders.fulfill"],
   "orders.fulfill": ["orders:update_status"],
   "subscribers:read": ["customers.read"],
   "customers.read": ["subscribers:read"],
-  "catalog:write": ["catalog.write", "inventory.write"],
+  "catalog:write": ["catalog.write"],
   "catalog.write": ["catalog:write"],
-  "inventory.write": ["catalog:write"],
   "analytics:read": ["staff.view"],
   "staff.view": ["analytics:read"],
   "users:read": ["users.manage"],
@@ -213,61 +288,209 @@ const CAPABILITY_ALIASES: Record<string, Permission[]> = {
   "roles.manage": ["users:update_role"],
 };
 
-const SUPPORT_CAPABILITIES: Permission[] = [
+const COMMERCIAL_SOURCING_CAPABILITIES: Permission[] = [
+  "catalog.write",
+  "catalog:write",
+  "staff.view",
+  "analytics:read",
+  "products.view",
+  "products.create",
+  "products.update",
+  "suppliers.manage",
+  "costing.calculate",
+  "pricing.propose",
+  "offers.manage",
+  "approvals.view",
+];
+
+const BD_MARKETING_CAPABILITIES: Permission[] = [
+  "staff.view",
+  "analytics:read",
+  "customers.read",
+  "subscribers:read",
+  "bundles.manage",
+  "campaigns.create",
+  "campaigns.update",
+  "campaigns.activate",
+  "campaigns.pause",
+  "marketing.analytics.view",
+];
+
+const CUSTOMER_SERVICE_CAPABILITIES: Permission[] = [
   "orders.read",
+  "orders:read:all",
   "orders.note",
   "tickets.manage",
   "customers.read",
+  "subscribers:read",
   "refunds.request",
+  "inbox.view_assigned",
+  "inbox.reply",
+  "customers.view_assigned",
+  "leads.create",
+  "draft_orders.create",
+];
+
+const ORDER_MANAGEMENT_CAPABILITIES: Permission[] = [
+  "orders.read",
   "orders:read:all",
   "orders:update_status",
+  "orders.note",
+  "customers.read",
   "subscribers:read",
+  "orders.verify",
+  "orders.confirm",
+  "orders.hold",
+  "orders.release_for_fulfilment",
 ];
 
-const MANAGER_CAPABILITIES: Permission[] = [
-  ...SUPPORT_CAPABILITIES,
-  "catalog.write",
-  "inventory.write",
+const OPERATIONS_INVENTORY_CAPABILITIES: Permission[] = [
+  "orders.read",
+  "orders:read:all",
+  "orders:update_status",
   "orders.fulfill",
+  "inventory.write",
+  "inventory.view",
+  "inventory.receive",
+  "inventory.count",
+  "inventory.reserve",
+  "inventory.adjust_request",
+  "warehouse.pick",
+  "warehouse.qc",
+  "warehouse.pack",
+  "dispatch.handover.record",
+];
+
+const LOGISTICS_CAPABILITIES: Permission[] = [
+  "orders.read",
+  "orders:read:all",
+  "orders:update_status",
   "bundles.manage",
   "staff.view",
-  "catalog:write",
   "analytics:read",
+  "shipments.book",
+  "shipments.track",
+  "shipments.update",
+  "shipments.exceptions.manage",
+  "cod.collection.record",
 ];
 
-const ADMIN_CAPABILITIES: Permission[] = [
-  ...MANAGER_CAPABILITIES,
-  "users.manage",
-  "roles.manage",
-  "settings.write",
+const FINANCE_CAPABILITIES: Permission[] = [
+  "orders.read",
+  "orders:read:all",
+  "staff.view",
+  "analytics:read",
+  "refunds.request",
+  "finance.transactions.view",
+  "finance.reconciliation.prepare",
+  "finance.reconcile",
+  "finance.expenses.manage",
+  "finance.refunds.approve",
+  "finance.profitability.view",
+  "approvals.view",
+];
+
+const LOGISTICS_FINANCE_CAPABILITIES: Permission[] = [
+  ...LOGISTICS_CAPABILITIES,
+  ...FINANCE_CAPABILITIES,
+];
+
+const OWNER_CAPABILITIES: Permission[] = [
+  ...COMMERCIAL_SOURCING_CAPABILITIES,
+  ...BD_MARKETING_CAPABILITIES,
+  ...CUSTOMER_SERVICE_CAPABILITIES,
+  ...ORDER_MANAGEMENT_CAPABILITIES,
+  ...OPERATIONS_INVENTORY_CAPABILITIES,
+  ...LOGISTICS_CAPABILITIES,
+  ...FINANCE_CAPABILITIES,
+  "pricing.approve",
+  "analytics.executive.view",
+  "approvals.view",
+  "approvals.authorise",
+  "business.reports.view",
   "audit.read",
-  "users:read",
-  "users:update_role",
 ];
 
 const ROLE_METADATA: Record<
   UserRole,
-  { label: string; description: string; permissions: Permission[] }
+  { label: string; departmentId: string | null; hierarchyLevel: 1 | 2 | 3 | 4; description: string; permissions: Permission[] }
 > = {
   customer: {
     label: "Customer",
-    description: "Browse catalog, place orders, manage saved addresses, wishlist, and Circle rewards.",
+    departmentId: null,
+    hierarchyLevel: 4,
+    description: "Storefront shopper: bag, wishlist, checkout, orders, and reviews.",
     permissions: [],
   },
-  support: {
-    label: "Support Staff",
-    description: "Review storefront orders, assist customers, manage tickets, and submit refund requests.",
-    permissions: SUPPORT_CAPABILITIES,
+  commercial_sourcing: {
+    label: "Commercial / Sourcing",
+    departmentId: "commercial",
+    hierarchyLevel: 2,
+    description: "Stage 1: Product research, supplier management, landed cost, pricing & offer readiness.",
+    permissions: COMMERCIAL_SOURCING_CAPABILITIES,
   },
-  manager: {
-    label: "Store Manager",
-    description: "Oversee daily fulfillment, adjust live stock counts, manage pricing, bundles, and Dhaka zones.",
-    permissions: MANAGER_CAPABILITIES,
+  bd_marketing: {
+    label: "Business Development / Marketing",
+    departmentId: "marketing",
+    hierarchyLevel: 2,
+    description: "Stage 2: Campaigns, content, channel activity, traffic & demand signals.",
+    permissions: BD_MARKETING_CAPABILITIES,
   },
-  admin: {
-    label: "Administrator",
-    description: "Full platform oversight including team access, role assignments, settings, and audit logs.",
-    permissions: ADMIN_CAPABILITIES,
+  marketing: {
+    label: "Marketing",
+    departmentId: "marketing",
+    hierarchyLevel: 2,
+    description: "Stage 2: Campaigns, content calendar, advertising budget & attribution.",
+    permissions: BD_MARKETING_CAPABILITIES,
+  },
+  customer_service: {
+    label: "Customer Service / Social Commerce",
+    departmentId: "customer_service",
+    hierarchyLevel: 3,
+    description: "Stage 3: Unified inbox, product answers, catalog sharing, leads & draft orders.",
+    permissions: CUSTOMER_SERVICE_CAPABILITIES,
+  },
+  order_management: {
+    label: "Sales / Order Management",
+    departmentId: "order_management",
+    hierarchyLevel: 2,
+    description: "Stage 4: Order verification, confirmation gate, holds & fulfilment release.",
+    permissions: ORDER_MANAGEMENT_CAPABILITIES,
+  },
+  operations_inventory: {
+    label: "Operations / Inventory / Warehouse",
+    departmentId: "operations",
+    hierarchyLevel: 2,
+    description: "Stage 5: Stock ledger, reservation, picking, QC, packing & courier handover.",
+    permissions: OPERATIONS_INVENTORY_CAPABILITIES,
+  },
+  logistics: {
+    label: "Logistics & Delivery",
+    departmentId: "logistics",
+    hierarchyLevel: 2,
+    description: "Stage 6A: Delivery zones, courier booking, shipment tracking, RTO & COD collection.",
+    permissions: LOGISTICS_CAPABILITIES,
+  },
+  logistics_finance: {
+    label: "Logistics / Finance",
+    departmentId: "logistics",
+    hierarchyLevel: 2,
+    description: "Stage 6: Delivery outcome, COD collection & financial settlement.",
+    permissions: LOGISTICS_FINANCE_CAPABILITIES,
+  },
+  finance: {
+    label: "Finance & Accounts",
+    departmentId: "finance",
+    hierarchyLevel: 2,
+    description: "Stage 6B: Transactions, COD & bank reconciliation, expenses, refunds & profitability.",
+    permissions: FINANCE_CAPABILITIES,
+  },
+  owner: {
+    label: "Merchant Owner / CEO",
+    departmentId: "executive",
+    hierarchyLevel: 1,
+    description: "Level 1 Executive: Company-wide intelligence, approvals & cross-department governance.",
+    permissions: OWNER_CAPABILITIES,
   },
 };
 
@@ -286,6 +509,11 @@ function isStockAdjustReason(value: unknown): value is StockAdjustReason {
 function getEffectivePermissions(user: UserRecord): Permission[] {
   if (user.status === "suspended") return [];
   const granted = new Set<Permission>(ROLE_METADATA[user.role]?.permissions ?? []);
+  for (const extraRole of user.additionalRoles ?? []) {
+    for (const p of ROLE_METADATA[extraRole]?.permissions ?? []) {
+      granted.add(p);
+    }
+  }
   for (const cap of user.capabilityOverrides ?? []) {
     granted.add(cap);
     for (const alias of CAPABILITY_ALIASES[cap] ?? []) {
@@ -319,6 +547,7 @@ interface UserRecord {
   fullName: string;
   email: string;
   role: UserRole;
+  additionalRoles?: UserRole[];
   status: UserStatus;
   capabilityOverrides: Permission[];
   passwordHash: string;
@@ -368,6 +597,8 @@ interface OrderRecord {
   orderNumber: string;
   tenantId: string;
   userId: string | null;
+  customerName?: string;
+  paymentMethod?: string;
   status: string;
   stageIndex: number;
   deliveryArea: string;
@@ -2354,17 +2585,10 @@ function requirePermission(permission: Permission, req: Request, res: Response):
   return user;
 }
 
-function hasAnyAdmin(): boolean {
-  for (const u of usersById.values()) {
-    if (u.role === "admin" && u.status === "active") return true;
-  }
-  return false;
-}
-
 function countAdmins(): number {
   let count = 0;
   for (const u of usersById.values()) {
-    if (u.role === "admin" && u.status === "active") count += 1;
+    if (u.status === "active" && userHasPermission(u, "users.manage")) count += 1;
   }
   return count;
 }
@@ -2582,7 +2806,10 @@ function buildOrderTrackingDto(order: OrderRecord) {
     };
   });
 
-  const currentLabel = STAGES[Math.min(order.stageIndex, STAGES.length - 1)]!.label;
+  const currentLabel =
+    order.status === "New / Pending Review" || order.status === "On Hold (Order Mgmt)"
+      ? order.status
+      : STAGES[Math.min(order.stageIndex, STAGES.length - 1)]!.label;
 
   return {
     orderNumber: order.orderNumber,
@@ -2975,40 +3202,59 @@ const TEST_ACCOUNT_PROFILES: ReadonlyArray<{
     email: "amina@zipgrip.com",
     role: "customer",
     roleLabel: "Customer",
-    summary: "VIP Atelier Gold · Bag, orders & wishlist",
+    summary: "Storefront, bag, orders & wishlist",
   },
   {
-    id: "usr_support_demo",
+    id: "usr_commercial_demo",
+    fullName: "Sadia Islam",
+    email: "commercial@zipgrip.com",
+    role: "commercial_sourcing",
+    roleLabel: "Commercial / Sourcing",
+    summary: "Stage 1: Product, supplier, landed cost, pricing & offer readiness",
+  },
+  {
+    id: "usr_marketing_demo",
+    fullName: "Rafiul Karim",
+    email: "marketing@zipgrip.com",
+    role: "bd_marketing",
+    roleLabel: "BD / Marketing",
+    summary: "Stage 2: Campaigns, content, channel activity & demand signals",
+  },
+  {
+    id: "usr_cs_demo",
     fullName: "Nadia Karim",
-    email: "support@zipgrip.com",
-    role: "support",
-    roleLabel: "Support",
-    summary: "Order fulfillment & Circle subscribers",
+    email: "cs@zipgrip.com",
+    role: "customer_service",
+    roleLabel: "Customer Service",
+    summary: "Stage 3: Unified inbox, product answers, catalog sharing & leads",
   },
   {
-    id: "usr_manager_demo",
+    id: "usr_orders_demo",
     fullName: "Tariq Hasan",
-    email: "manager@zipgrip.com",
-    role: "manager",
-    roleLabel: "Manager",
-    summary: "Catalog pricing, Dhaka zones & analytics",
+    email: "orders@zipgrip.com",
+    role: "order_management",
+    roleLabel: "Order Management",
+    summary: "Stage 4: Order confirmation, payment mode & fulfilment-ready gate",
   },
   {
-    id: "usr_admin_demo",
-    fullName: "Farhan Ahmed",
-    email: "admin@zipgrip.com",
-    role: "admin",
-    roleLabel: "Admin",
-    summary: "Full Role & Operations Console access",
+    id: "usr_ops_demo",
+    fullName: "Mahmud Chowdhury",
+    email: "ops@zipgrip.com",
+    role: "operations_inventory",
+    roleLabel: "Ops / Inventory",
+    summary: "Stage 5: Stock allocation, pick/pack, outbound staging & courier handover",
+  },
+  {
+    id: "usr_logistics_demo",
+    fullName: "Tanvir Ahmed",
+    email: "logistics@zipgrip.com",
+    role: "logistics",
+    roleLabel: "Logistics",
+    summary: "Stage 6: Delivery zones, courier tracking, RTO & COD collection",
   },
 ];
 
-// Optionally seed an administrator account from server-side environment variables.
-const envAdminEmail = process.env.ADMIN_EMAIL?.trim().toLowerCase() ?? "";
-const envAdminPassword = process.env.ADMIN_PASSWORD?.trim() ?? "";
-const adminBootstrapToken = process.env.ADMIN_BOOTSTRAP_TOKEN?.trim() ?? "";
-const isAdminBootstrapAllowed = (): boolean =>
-  !IS_PRODUCTION || process.env.ALLOW_ADMIN_BOOTSTRAP === "true" || adminBootstrapToken.length >= 16;
+// Standalone admin bootstrap is disabled in ZipGrip; Owner/CEO governance lives in NineCube Merchant Panel.
 
 function seedDefaultAccounts(): void {
   if (ENABLE_TEST_ACCOUNTS) {
@@ -3046,28 +3292,6 @@ function seedDefaultAccounts(): void {
     usersById.set(demoUser.id, demoUser);
     usersByEmail.set(demoUser.email, demoUser);
   }
-
-  if (envAdminEmail && EMAIL_PATTERN.test(envAdminEmail) && envAdminPassword.length >= 8) {
-    const existing = usersByEmail.get(envAdminEmail);
-    if (existing) {
-      existing.role = "admin";
-      existing.status = "active";
-      existing.passwordHash = hashPassword(envAdminPassword);
-    } else {
-      const adminUser: UserRecord = {
-        id: `usr_admin_${crypto.randomUUID().replace(/-/g, "").slice(0, 12)}`,
-        fullName: "Store Administrator",
-        email: envAdminEmail,
-        role: "admin",
-        status: "active",
-        capabilityOverrides: [],
-        passwordHash: hashPassword(envAdminPassword),
-        createdAtUtc: new Date().toISOString(),
-      };
-      usersById.set(adminUser.id, adminUser);
-      usersByEmail.set(adminUser.email, adminUser);
-    }
-  }
 }
 
 async function initializeDatabaseAndSeeds(): Promise<void> {
@@ -3102,7 +3326,7 @@ async function initializeDatabaseAndSeeds(): Promise<void> {
   seedProductReviews();
   rebuildSecondaryIndexes();
 
-  if (pgStore && (!hydratedFromPg || Boolean(envAdminEmail) || ENABLE_TEST_ACCOUNTS)) {
+  if (pgStore && (!hydratedFromPg || ENABLE_TEST_ACCOUNTS)) {
     await flushPostgresNow();
   }
 }
@@ -3568,6 +3792,8 @@ app.get("/api/v1/hub", (req: TenantScopedRequest, res: Response) => {
 function toProductDto(p: ProductRecord) {
   const availableQty = computeAvailableQty(p);
   const stockStatus = computeStockStatus(p);
+  const landedCost = p.landedCost ?? Math.round(p.price * 0.58);
+  const marginPct = p.price > 0 ? Math.round(((p.price - landedCost) / p.price) * 100) : 0;
   return {
     id: p.id,
     slug: p.slug,
@@ -3575,6 +3801,12 @@ function toProductDto(p: ProductRecord) {
     categoryId: p.categoryId,
     subcategory: p.subcategory,
     price: p.price,
+    landedCost,
+    marginPct,
+    supplierName: p.supplierName ?? "Dhaka Artisan Guild",
+    moq: p.moq ?? 10,
+    leadTimeDays: p.leadTimeDays ?? 5,
+    offerReady: p.offerReady ?? true,
     tag: p.tag,
     imageUrl: p.imageUrl,
     description: p.description,
@@ -4927,15 +5159,11 @@ const ORDER_STATUS_STAGES: ReadonlyArray<{ status: string; stageIndex: number }>
 ];
 
 app.get("/api/v1/admin/bootstrap-status", authLimiter, (_req: Request, res: Response) => {
-  const envOverride = Boolean(
-    envAdminEmail && EMAIL_PATTERN.test(envAdminEmail) && envAdminPassword.length >= 8
-  );
-  const adminConfigured = hasAnyAdmin() || envOverride;
   res.json({
-    adminConfigured,
-    envOverride,
-    bootstrapAllowed: !adminConfigured && isAdminBootstrapAllowed(),
-    bootstrapTokenRequired: adminBootstrapToken.length > 0,
+    adminConfigured: false,
+    envOverride: false,
+    bootstrapAllowed: false,
+    bootstrapTokenRequired: false,
     roles: VALID_ROLES.map((role) => ({
       id: role,
       label: ROLE_METADATA[role].label,
@@ -4945,96 +5173,14 @@ app.get("/api/v1/admin/bootstrap-status", authLimiter, (_req: Request, res: Resp
   });
 });
 
-app.post("/api/v1/admin/bootstrap", sensitiveAuthLimiter, async (req: TenantScopedRequest, res: Response) => {
-  const envOverride = Boolean(
-    envAdminEmail && EMAIL_PATTERN.test(envAdminEmail) && envAdminPassword.length >= 8
+app.post("/api/v1/admin/bootstrap", sensitiveAuthLimiter, async (_req: TenantScopedRequest, res: Response) => {
+  sendProblem(
+    res,
+    403,
+    "Standalone administrator setup is disabled",
+    "ZipGrip does not host a standalone admin role. Owner/CEO governance is managed in NineCube Merchant Panel.",
+    "https://tools.ietf.org/html/rfc9110#section-15.5.4"
   );
-  if (hasAnyAdmin() || envOverride) {
-    sendProblem(
-      res,
-      409,
-      "Administrator already configured",
-      "An administrator account is already active. Please sign in with your administrator credentials.",
-      "https://tools.ietf.org/html/rfc9110#section-15.5.10"
-    );
-    return;
-  }
-  if (!isAdminBootstrapAllowed()) {
-    sendProblem(
-      res,
-      403,
-      "Administrator setup is disabled",
-      "Set ADMIN_EMAIL and ADMIN_PASSWORD before starting the production server, or supply ADMIN_BOOTSTRAP_TOKEN to allow a one-time claim.",
-      "https://tools.ietf.org/html/rfc9110#section-15.5.4"
-    );
-    return;
-  }
-  if (adminBootstrapToken.length > 0) {
-    const provided =
-      typeof req.body?.bootstrapToken === "string" ? req.body.bootstrapToken.trim() : "";
-    const lhs = crypto.createHash("sha256").update(provided).digest();
-    const rhs = crypto.createHash("sha256").update(adminBootstrapToken).digest();
-    if (!crypto.timingSafeEqual(lhs, rhs)) {
-      sendProblem(
-        res,
-        403,
-        "Invalid setup token",
-        "The administrator setup token is missing or incorrect.",
-        "https://tools.ietf.org/html/rfc9110#section-15.5.4"
-      );
-      return;
-    }
-  }
-
-  const body = (req.body ?? {}) as Record<string, unknown>;
-  const errors: Record<string, string[]> = {};
-
-  const fullName = typeof body.fullName === "string" ? body.fullName.trim() : "";
-  if (fullName.length < 2 || fullName.length > 120) {
-    errors.FullName = ["Full name must be between 2 and 120 characters."];
-  }
-
-  const email = typeof body.email === "string" ? body.email.trim().toLowerCase() : "";
-  if (!EMAIL_PATTERN.test(email) || email.length > 256) {
-    errors.Email = ["Please enter a valid administrator email address."];
-  }
-
-  const password = typeof body.password === "string" ? body.password : "";
-  if (password.length < 8 || password.length > 128 || !/[A-Za-z]/.test(password) || !/\d/.test(password)) {
-    errors.Password = ["Password must be 8–128 characters and include a letter and a number."];
-  }
-
-  if (Object.keys(errors).length > 0) {
-    sendValidationProblem(res, errors);
-    return;
-  }
-
-  const existing = usersByEmail.get(email);
-  let adminUser: UserRecord;
-  if (existing) {
-    existing.fullName = fullName;
-    existing.passwordHash = hashPassword(password);
-    existing.role = "admin";
-    existing.status = "active";
-    adminUser = existing;
-  } else {
-    adminUser = {
-      id: `usr_admin_${crypto.randomUUID().replace(/-/g, "").slice(0, 12)}`,
-      fullName,
-      email,
-      role: "admin",
-      status: "active",
-      capabilityOverrides: [],
-      passwordHash: hashPassword(password),
-      createdAtUtc: new Date().toISOString(),
-    };
-    usersById.set(adminUser.id, adminUser);
-    usersByEmail.set(adminUser.email, adminUser);
-  }
-
-  const session = issueSession(adminUser, req.tenantId!, req, res);
-  if (pgStore) await flushPostgresNow();
-  res.status(201).json(session);
 });
 
 app.get("/api/v1/admin/database", authLimiter, async (req: TenantScopedRequest, res: Response) => {
@@ -5098,9 +5244,16 @@ app.get("/api/v1/admin/overview", authLimiter, (req: TenantScopedRequest, res: R
 
   const roleCounts: Record<UserRole, number> = {
     customer: 0,
-    support: 0,
-    manager: 0,
-    admin: 0,
+    commercial_sourcing: 0,
+    bd_marketing: 0,
+    marketing: 0,
+    customer_service: 0,
+    order_management: 0,
+    operations_inventory: 0,
+    logistics: 0,
+    logistics_finance: 0,
+    finance: 0,
+    owner: 0,
   };
   let activeTeamCount = 0;
   let invitedTeamCount = 0;
@@ -5176,6 +5329,52 @@ app.get("/api/v1/admin/overview", authLimiter, (req: TenantScopedRequest, res: R
         target: "Target ≥ 99.9% · Dhaka Hub",
         detail: `${auditLogs.filter((a) => a.tenantId === tenantId).length} audit events logged`,
         status: "on_track",
+      },
+    ];
+  } else if (userHasPermission(user, "products.create") && !userHasPermission(user, "inventory.write")) {
+    const offerReadyCount = tenantProducts.filter((p) => p.offerReady !== false).length;
+    const avgMarginPct =
+      tenantProducts.length > 0
+        ? Math.round(
+            tenantProducts.reduce((sum, p) => {
+              const cost = p.landedCost ?? Math.round(p.price * 0.58);
+              return sum + (p.price > 0 ? ((p.price - cost) / p.price) * 100 : 0);
+            }, 0) / tenantProducts.length
+          )
+        : 0;
+    slaScope = "manager";
+    slaMetrics = [
+      {
+        id: "active-skus",
+        label: "Active Catalog SKUs",
+        value: String(inStockCount),
+        target: `${tenantProducts.length} total listed`,
+        detail: `${outOfStockCount} out of stock`,
+        status: outOfStockCount === 0 ? "on_track" : outOfStockCount <= 2 ? "at_risk" : "breached",
+      },
+      {
+        id: "offer-ready",
+        label: "Offer-Ready SKUs",
+        value: `${offerReadyCount}/${tenantProducts.length}`,
+        target: "Target: 100% commercially approved",
+        detail: "Ready for Stage 2 Marketing",
+        status: offerReadyCount === tenantProducts.length ? "on_track" : "at_risk",
+      },
+      {
+        id: "low-stock-skus",
+        label: "Reorder Watchlist",
+        value: String(lowStockCount + outOfStockCount),
+        target: `${outOfStockCount} out · ${lowStockCount} low`,
+        detail: "Supplier replenishment needed",
+        status: outOfStockCount >= 4 ? "breached" : lowStockCount + outOfStockCount > 0 ? "at_risk" : "on_track",
+      },
+      {
+        id: "avg-margin",
+        label: "Avg Gross Margin",
+        value: `${avgMarginPct}%`,
+        target: "Target ≥ 25% margin",
+        detail: "Based on landed cost vs price",
+        status: avgMarginPct >= 25 ? "on_track" : "at_risk",
       },
     ];
   } else if (userHasPermission(user, "inventory.write") || userHasPermission(user, "catalog.write")) {
@@ -5334,7 +5533,7 @@ app.patch(
   "/api/v1/admin/hub/zones/:zoneId",
   authLimiter,
   async (req: TenantScopedRequest, res: Response) => {
-    const user = requirePermission("catalog:write", req, res);
+    const user = requirePermission("bundles.manage", req, res);
     if (!user) return;
 
     const tenantId = req.tenantId!;
@@ -5392,6 +5591,138 @@ app.patch(
 
     if (pgStore) await flushPostgresNow();
     res.json(tenant.hub);
+  }
+);
+
+app.post(
+  "/api/v1/admin/products",
+  authLimiter,
+  async (req: TenantScopedRequest, res: Response) => {
+    const user = requirePermission("catalog:write", req, res);
+    if (!user) return;
+
+    const tenantId = req.tenantId!;
+    const tenantProducts = getTenantProducts(tenantId);
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const errors: Record<string, string[]> = {};
+
+    const name = typeof body.name === "string" ? stripControlChars(body.name) : "";
+    if (name.length < 2 || name.length > 140) {
+      errors.Name = ["Product name must be between 2 and 140 characters."];
+    }
+
+    const categoryId =
+      typeof body.categoryId === "string" && body.categoryId.trim()
+        ? stripControlChars(body.categoryId).toLowerCase()
+        : "gifts";
+    const subcategory =
+      typeof body.subcategory === "string" && body.subcategory.trim()
+        ? stripControlChars(body.subcategory).slice(0, 60)
+        : "Curated";
+
+    const parsedPrice = typeof body.price === "number" ? body.price : Number(body.price);
+    if (typeof body.price === "boolean" || !Number.isFinite(parsedPrice) || parsedPrice <= 0 || parsedPrice > 1_000_000) {
+      errors.Price = ["Selling price must be between 1 and 1,000,000."];
+    }
+
+    const parsedCost =
+      body.landedCost === undefined ? Math.round((Number.isFinite(parsedPrice) ? parsedPrice : 100) * 0.58) : Number(body.landedCost);
+    if (!Number.isFinite(parsedCost) || parsedCost < 0 || parsedCost > 1_000_000) {
+      errors.LandedCost = ["Landed cost must be between 0 and 1,000,000."];
+    }
+
+    const supplierName =
+      typeof body.supplierName === "string" && body.supplierName.trim()
+        ? stripControlChars(body.supplierName).slice(0, 100)
+        : "Dhaka Direct Supplier";
+
+    const moq = body.moq === undefined ? 10 : Math.max(1, Math.round(Number(body.moq) || 10));
+    const leadTimeDays = body.leadTimeDays === undefined ? 5 : Math.max(0, Math.round(Number(body.leadTimeDays) || 0));
+    const offerReady = body.offerReady === undefined ? true : Boolean(body.offerReady);
+
+    const tag =
+      typeof body.tag === "string" && body.tag.trim()
+        ? stripControlChars(body.tag).slice(0, 40)
+        : "New Arrival";
+    const description =
+      typeof body.description === "string" && body.description.trim()
+        ? stripControlChars(body.description).slice(0, 500)
+        : `${name} — sourced and curated by Commercial & Sourcing.`;
+    let imageUrl =
+      typeof body.imageUrl === "string" && body.imageUrl.trim().startsWith("/")
+        ? body.imageUrl.trim().slice(0, 240)
+        : "/assets/products/product_luxury_gift_box_1798180997476.jpg";
+
+    if (typeof body.fileDataBase64 === "string" && body.fileDataBase64.trim().length > 0) {
+      const saved = saveValidatedProductImage(
+        body.fileDataBase64,
+        typeof body.mimeType === "string" ? body.mimeType : ""
+      );
+      if (!saved.ok) {
+        errors.Image = [saved.message];
+      } else {
+        imageUrl = saved.url;
+      }
+    }
+
+    const onHandQty =
+      body.onHandQty === undefined
+        ? body.inStock === false
+          ? 0
+          : 15
+        : Math.max(0, Math.min(100_000, Math.round(Number(body.onHandQty) || 0)));
+
+    if (Object.keys(errors).length > 0) {
+      sendValidationProblem(res, errors);
+      return;
+    }
+
+    const nextId = tenantProducts.reduce((max, p) => Math.max(max, p.id), 0) + 1;
+    const baseSlug = name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 48) || `item-${nextId}`;
+    const slug = `${baseSlug}-${nextId}`;
+    const created: ProductRecord = {
+      id: nextId,
+      tenantId,
+      slug,
+      name,
+      categoryId,
+      subcategory,
+      price: Math.round(parsedPrice),
+      landedCost: Math.round(parsedCost),
+      supplierName,
+      moq,
+      leadTimeDays,
+      offerReady,
+      tag,
+      imageUrl,
+      description,
+      inStock: onHandQty > 0,
+      onHandQty,
+      reservedQty: 0,
+      lowStockThreshold: 5,
+    };
+
+    PRODUCTS.push(created);
+    rebuildSecondaryIndexes();
+
+    catalogRevision += 1;
+    recordAuditLog({
+      tenantId,
+      actor: user,
+      action: "product.created",
+      targetType: "product",
+      targetId: String(created.id),
+      targetLabel: created.name,
+      reason: `Commercial listing added (Supplier: ${supplierName})`,
+      metadata: {
+        price: created.price,
+        landedCost: created.landedCost,
+        moq: created.moq,
+        offerReady: created.offerReady,
+      },
+    });
+    if (pgStore) await flushPostgresNow();
+    res.status(201).json(toProductDto(created));
   }
 );
 
@@ -5482,6 +5813,54 @@ app.patch(
     }
     if (normalizedTag !== undefined) {
       product.tag = normalizedTag;
+      productMutated = true;
+    }
+    if (typeof body.name === "string") {
+      const cleanName = stripControlChars(body.name);
+      if (cleanName.length >= 2 && cleanName.length <= 140) {
+        product.name = cleanName;
+        productMutated = true;
+      }
+    }
+    if (typeof body.categoryId === "string" && body.categoryId.trim()) {
+      product.categoryId = stripControlChars(body.categoryId).toLowerCase().slice(0, 40);
+      productMutated = true;
+    }
+    if (typeof body.subcategory === "string" && body.subcategory.trim()) {
+      product.subcategory = stripControlChars(body.subcategory).slice(0, 60);
+      productMutated = true;
+    }
+    if (typeof body.description === "string" && body.description.trim()) {
+      product.description = stripControlChars(body.description).slice(0, 500);
+      productMutated = true;
+    }
+    if (body.landedCost !== undefined) {
+      const parsedCost = Number(body.landedCost);
+      if (Number.isFinite(parsedCost) && parsedCost >= 0 && parsedCost <= 1_000_000) {
+        product.landedCost = Math.round(parsedCost);
+        productMutated = true;
+      }
+    }
+    if (typeof body.supplierName === "string" && body.supplierName.trim()) {
+      product.supplierName = stripControlChars(body.supplierName).slice(0, 100);
+      productMutated = true;
+    }
+    if (body.moq !== undefined) {
+      const parsedMoq = Math.round(Number(body.moq));
+      if (Number.isFinite(parsedMoq) && parsedMoq >= 1) {
+        product.moq = parsedMoq;
+        productMutated = true;
+      }
+    }
+    if (body.leadTimeDays !== undefined) {
+      const parsedLead = Math.round(Number(body.leadTimeDays));
+      if (Number.isFinite(parsedLead) && parsedLead >= 0) {
+        product.leadTimeDays = parsedLead;
+        productMutated = true;
+      }
+    }
+    if (typeof body.offerReady === "boolean") {
+      product.offerReady = body.offerReady;
       productMutated = true;
     }
     if (productMutated) {
@@ -5595,6 +5974,17 @@ app.post(
     }
 
     catalogRevision += 1;
+    recordStockMovement({
+      tenantId,
+      productId: product.id,
+      productName: product.name,
+      movementType: body.reason === "Restock" ? "receipt" : body.reason === "Return" ? "return" : "adjustment",
+      deltaQty: nextOnHand - previousOnHand,
+      balanceAfter: nextOnHand,
+      reason: note ? `${body.reason as string} — ${note}` : (body.reason as string),
+      actorName: user.fullName,
+      actorRole: user.role,
+    });
     const auditEntry = recordAuditLog({
       tenantId,
       actor: user,
@@ -5622,6 +6012,1278 @@ app.post(
     });
   }
 );
+
+// ---------------------------------------------------------------------------
+// Blueprint v2.0 Stage 2–6 Departmental Endpoints
+// ---------------------------------------------------------------------------
+
+interface MarketingCampaignRecord {
+  id: string;
+  tenantId: string;
+  name: string;
+  channel: "Meta Ads" | "TikTok" | "Google" | "Email" | "Influencer";
+  productId: number | null;
+  budgetMinor: number;
+  status: "Draft" | "Active" | "Paused" | "Completed";
+  leadsGenerated: number;
+  ordersAttributed: number;
+  createdAtUtc: string;
+}
+
+interface UnifiedConversationRecord {
+  id: string;
+  tenantId: string;
+  channel: "whatsapp" | "messenger" | "instagram" | "webchat";
+  customerName: string;
+  customerPhone: string;
+  productId: number | null;
+  status: "open" | "awaiting_customer" | "draft_order_created" | "resolved";
+  messages: Array<{ id: string; sender: "customer" | "agent"; text: string; createdAtUtc: string }>;
+  linkedOrderNumber: string | null;
+  updatedAtUtc: string;
+}
+
+interface StockMovementRecord {
+  id: string;
+  tenantId: string;
+  productId: number;
+  productName: string;
+  movementType: "receipt" | "reservation" | "release" | "pick" | "adjustment" | "return" | "write_off";
+  deltaQty: number;
+  balanceAfter: number;
+  reason: string;
+  actorName: string;
+  actorRole: string;
+  createdAtUtc: string;
+}
+
+interface CodReconciliationRecord {
+  orderNumber: string;
+  codStatus: "pending_collection" | "collected_pending_remittance" | "bank_reconciled";
+  courierFee: number;
+  netSettled: number;
+  bankRef: string;
+  reconciledBy: string;
+  reconciledAtUtc: string;
+}
+
+const campaignsByTenant = new Map<string, MarketingCampaignRecord[]>();
+const inboxByTenant = new Map<string, UnifiedConversationRecord[]>();
+const stockMovementsByTenant = new Map<string, StockMovementRecord[]>();
+const codReconciliationByOrder = new Map<string, CodReconciliationRecord>();
+const orderVerificationByOrder = new Map<
+  string,
+  { verificationStatus: "pending_review" | "awaiting_confirmation" | "confirmed" | "on_hold"; verifiedBy: string; note: string; updatedAtUtc: string }
+>();
+
+function recordStockMovement(entry: Omit<StockMovementRecord, "id" | "createdAtUtc">): void {
+  const list = stockMovementsByTenant.get(entry.tenantId) ?? [];
+  list.unshift({
+    ...entry,
+    id: `mov_${crypto.randomUUID().slice(0, 8)}`,
+    createdAtUtc: new Date().toISOString(),
+  });
+  if (list.length > 200) list.length = 200;
+  stockMovementsByTenant.set(entry.tenantId, list);
+}
+
+function getTenantCampaigns(tenantId: string): MarketingCampaignRecord[] {
+  if (!campaignsByTenant.has(tenantId)) {
+    campaignsByTenant.set(tenantId, [
+      {
+        id: "cmp_dhaka_morning",
+        tenantId,
+        name: "Dhaka Morning Gift Box Launch",
+        channel: "Meta Ads",
+        productId: 1,
+        budgetMinor: 25000,
+        status: "Active",
+        leadsGenerated: 48,
+        ordersAttributed: 14,
+        createdAtUtc: new Date(Date.now() - 86_400_000 * 3).toISOString(),
+      },
+      {
+        id: "cmp_atelier_tote",
+        tenantId,
+        name: "Heritage Tote Carousel",
+        channel: "Instagram" === "Instagram" ? "Meta Ads" : "Meta Ads",
+        productId: 8,
+        budgetMinor: 18000,
+        status: "Draft",
+        leadsGenerated: 0,
+        ordersAttributed: 0,
+        createdAtUtc: new Date(Date.now() - 86_400_000).toISOString(),
+      },
+    ]);
+  }
+  return campaignsByTenant.get(tenantId)!;
+}
+
+function getTenantInbox(tenantId: string): UnifiedConversationRecord[] {
+  if (!inboxByTenant.has(tenantId)) {
+    const now = Date.now();
+    inboxByTenant.set(tenantId, [
+      {
+        id: "conv_wa_101",
+        tenantId,
+        channel: "whatsapp",
+        customerName: "Farhana Yasmin",
+        customerPhone: "01711223344",
+        productId: 1,
+        status: "open",
+        linkedOrderNumber: null,
+        updatedAtUtc: new Date(now - 12 * 60_000).toISOString(),
+        messages: [
+          {
+            id: "msg_1",
+            sender: "customer",
+            text: "Assalamu alaikum, is the Signature Cocoa Gift Box available for Banani same-day delivery?",
+            createdAtUtc: new Date(now - 12 * 60_000).toISOString(),
+          },
+        ],
+      },
+      {
+        id: "conv_ig_102",
+        tenantId,
+        channel: "instagram",
+        customerName: "Zayed Hossain",
+        customerPhone: "01819445566",
+        productId: 9,
+        status: "awaiting_customer",
+        linkedOrderNumber: null,
+        updatedAtUtc: new Date(now - 45 * 60_000).toISOString(),
+        messages: [
+          {
+            id: "msg_2",
+            sender: "customer",
+            text: "Can I order 2 leather card holders COD to Dhanmondi?",
+            createdAtUtc: new Date(now - 50 * 60_000).toISOString(),
+          },
+          {
+            id: "msg_3",
+            sender: "agent",
+            text: "Yes! Both are in stock at Dhaka Central Hub. Please confirm your full street address to create a draft order.",
+            createdAtUtc: new Date(now - 45 * 60_000).toISOString(),
+          },
+        ],
+      },
+    ]);
+  }
+  return inboxByTenant.get(tenantId)!;
+}
+
+// Stage 2: BD / Marketing Campaigns (gated by Commercial offer readiness)
+app.get("/api/v1/admin/marketing/campaigns", authLimiter, (req: TenantScopedRequest, res: Response) => {
+  const user = requirePermission("bundles.manage", req, res);
+  if (!user) return;
+  res.json({ campaigns: getTenantCampaigns(req.tenantId!) });
+});
+
+app.post("/api/v1/admin/marketing/campaigns", authLimiter, (req: TenantScopedRequest, res: Response) => {
+  const user = requirePermission("bundles.manage", req, res);
+  if (!user) return;
+  const tenantId = req.tenantId!;
+  const body = (req.body ?? {}) as Record<string, unknown>;
+  const name = typeof body.name === "string" ? stripControlChars(body.name) : "";
+  if (name.length < 2 || name.length > 120) {
+    sendValidationProblem(res, { Name: ["Campaign name must be between 2 and 120 characters."] });
+    return;
+  }
+  const channel = (["Meta Ads", "TikTok", "Google", "Email", "Influencer"] as const).includes(
+    body.channel as "Meta Ads"
+  )
+    ? (body.channel as MarketingCampaignRecord["channel"])
+    : "Meta Ads";
+  const productId = body.productId ? Number(body.productId) : null;
+  const budgetMinor = Math.max(0, Math.round(Number(body.budgetMinor) || 0));
+  const requestedStatus = body.status === "Active" ? "Active" : "Draft";
+
+  if (requestedStatus === "Active" && productId) {
+    const product = getProductById(tenantId, productId);
+    if (!product || computeAvailableQty(product) <= 0 || product.offerReady === false) {
+      sendProblem(
+        res,
+        409,
+        "Commercial approval required",
+        "Marketing cannot activate a campaign for a product that is out of stock or not marked offer-ready by Commercial / Sourcing.",
+        "https://tools.ietf.org/html/rfc9110#section-15.5.10"
+      );
+      return;
+    }
+  }
+
+  const campaign: MarketingCampaignRecord = {
+    id: `cmp_${crypto.randomUUID().slice(0, 8)}`,
+    tenantId,
+    name,
+    channel,
+    productId,
+    budgetMinor,
+    status: requestedStatus,
+    leadsGenerated: 0,
+    ordersAttributed: 0,
+    createdAtUtc: new Date().toISOString(),
+  };
+  const list = getTenantCampaigns(tenantId);
+  list.unshift(campaign);
+  if (campaign.status === "Active") {
+    opsEngine.emitEvent({
+      tenantId,
+      eventType: "campaign.activated",
+      correlationId: campaign.id,
+      idempotencyKey: `campaign.activated:${campaign.id}`,
+      payload: { entityType: "campaign", entityId: campaign.id, name: campaign.name },
+    });
+  }
+  res.status(201).json(campaign);
+});
+
+app.patch("/api/v1/admin/marketing/campaigns/:campaignId", authLimiter, (req: TenantScopedRequest, res: Response) => {
+  const user = requirePermission("bundles.manage", req, res);
+  if (!user) return;
+  const tenantId = req.tenantId!;
+  const campaign = getTenantCampaigns(tenantId).find((c) => c.id === paramString(req.params.campaignId));
+  if (!campaign) {
+    sendProblem(res, 404, "Campaign not found", "No campaign matches that ID.");
+    return;
+  }
+  const body = (req.body ?? {}) as Record<string, unknown>;
+  const nextStatus = body.status as MarketingCampaignRecord["status"] | undefined;
+  if (nextStatus && !["Draft", "Active", "Paused", "Completed"].includes(nextStatus)) {
+    sendValidationProblem(res, { Status: ["Invalid campaign status."] });
+    return;
+  }
+  if (nextStatus === "Active" && campaign.productId) {
+    const product = getProductById(tenantId, campaign.productId);
+    if (!product || computeAvailableQty(product) <= 0 || product.offerReady === false) {
+      sendProblem(
+        res,
+        409,
+        "Commercial approval required",
+        "Cannot activate campaign: linked product must be in stock and offer-ready.",
+        "https://tools.ietf.org/html/rfc9110#section-15.5.10"
+      );
+      return;
+    }
+  }
+  if (nextStatus) campaign.status = nextStatus;
+  res.json(campaign);
+});
+
+// Stage 3: Customer Service Unified Inbox (Enquiry != Confirmed Order)
+app.get("/api/v1/admin/inbox", authLimiter, (req: TenantScopedRequest, res: Response) => {
+  const user = requirePermission("tickets.manage", req, res);
+  if (!user) return;
+  res.json({ conversations: getTenantInbox(req.tenantId!) });
+});
+
+app.post("/api/v1/admin/inbox/:conversationId/reply", authLimiter, (req: TenantScopedRequest, res: Response) => {
+  const user = requirePermission("tickets.manage", req, res);
+  if (!user) return;
+  const conv = getTenantInbox(req.tenantId!).find((c) => c.id === paramString(req.params.conversationId));
+  if (!conv) {
+    sendProblem(res, 404, "Conversation not found", "No conversation matches that ID.");
+    return;
+  }
+  const text = typeof req.body?.text === "string" ? stripControlChars(req.body.text) : "";
+  if (!text || text.length > 500) {
+    sendValidationProblem(res, { Text: ["Reply text must be between 1 and 500 characters."] });
+    return;
+  }
+  const now = new Date().toISOString();
+  conv.messages.push({ id: `msg_${crypto.randomUUID().slice(0, 8)}`, sender: "agent", text, createdAtUtc: now });
+  conv.updatedAtUtc = now;
+  if (conv.status === "open") conv.status = "awaiting_customer";
+  res.json(conv);
+});
+
+app.post("/api/v1/admin/inbox/:conversationId/draft-order", authLimiter, (req: TenantScopedRequest, res: Response) => {
+  const user = requirePermission("tickets.manage", req, res);
+  if (!user) return;
+  const tenantId = req.tenantId!;
+  const conv = getTenantInbox(tenantId).find((c) => c.id === paramString(req.params.conversationId));
+  if (!conv) {
+    sendProblem(res, 404, "Conversation not found", "No conversation matches that ID.");
+    return;
+  }
+  const productId = Number(req.body?.productId ?? conv.productId ?? 1);
+  const product = getProductById(tenantId, productId);
+  if (!product) {
+    sendProblem(res, 404, "Product not found", "Selected product does not exist.");
+    return;
+  }
+  const qty = Math.max(1, Math.min(20, Math.round(Number(req.body?.quantity) || 1)));
+  const orderNumber = `ZG-INB-${String(Math.floor(100000 + Math.random() * 899999))}`;
+  const order: OrderRecord = {
+    orderNumber,
+    tenantId,
+    userId: null,
+    customerName: conv.customerName,
+    paymentMethod: "cash_on_delivery",
+    deliveryArea: "Banani",
+    deliveryZone: "inside_metro",
+    deliveryZoneId: "dhaka-gulshan-banani",
+    deliveryZoneName: "Gulshan / Banani",
+    hubName: "Dhaka Central Hub",
+    estimatedWindow: "Same-day 3h",
+    courierName: "Steadfast Dhaka",
+    subtotal: product.price * qty,
+    deliveryFee: 60,
+    giftWrapFee: 0,
+    giftWrap: null,
+    total: product.price * qty + 60,
+    status: "New / Pending Review",
+    stageIndex: 0,
+    createdAtUtc: new Date().toISOString(),
+    items: [
+      {
+        productId: product.id,
+        name: product.name,
+        quantity: qty,
+        unitPrice: product.price,
+        imageUrl: product.imageUrl,
+      },
+    ],
+  };
+  ordersByNumber.set(orderNumber, order);
+  rebuildSecondaryIndexes();
+  orderVerificationByOrder.set(orderNumber, {
+    verificationStatus: "pending_review",
+    verifiedBy: user.fullName,
+    note: `Draft order captured from ${conv.channel} enquiry`,
+    updatedAtUtc: new Date().toISOString(),
+  });
+  conv.status = "draft_order_created";
+  conv.linkedOrderNumber = orderNumber;
+  orderRevision += 1;
+  res.status(201).json({ order: buildOrderTrackingDto(order), conversation: conv });
+});
+
+// Stage 4: Order Management Confirmation Gate
+app.post("/api/v1/admin/orders/:orderNumber/verify", authLimiter, async (req: TenantScopedRequest, res: Response) => {
+  const user = requirePermission("orders:update_status", req, res);
+  if (!user) return;
+  const order = ordersByNumber.get(paramString(req.params.orderNumber).trim());
+  if (!order || order.tenantId !== req.tenantId!) {
+    sendProblem(res, 404, "Order not found", "No order matches that number.");
+    return;
+  }
+  const decision = req.body?.decision === "on_hold" ? "on_hold" : "confirmed";
+  const note = typeof req.body?.note === "string" ? stripControlChars(req.body.note).slice(0, 200) : "";
+  orderVerificationByOrder.set(order.orderNumber, {
+    verificationStatus: decision,
+    verifiedBy: user.fullName,
+    note,
+    updatedAtUtc: new Date().toISOString(),
+  });
+  if (decision === "confirmed") {
+    order.status = "Confirmed";
+    order.stageIndex = 0;
+    opsEngine.emitEvent({
+      tenantId: req.tenantId!,
+      eventType: "order.verified",
+      correlationId: order.orderNumber,
+      idempotencyKey: `order.verified:${order.orderNumber}`,
+      payload: { entityType: "order", entityId: order.orderNumber, verifiedBy: user.fullName },
+    });
+  } else {
+    order.status = "On Hold (Order Mgmt)";
+  }
+  orderRevision += 1;
+  if (pgStore) await flushPostgresNow();
+  res.json({
+    ...buildOrderTrackingDto(order),
+    verification: orderVerificationByOrder.get(order.orderNumber),
+  });
+});
+
+// Stage 5: Operations / Inventory Append-Only Stock Movement Ledger, Concurrency-Safe Reservation,
+// Fulfilment Pipeline (Picking -> QC -> Packing -> Handover) & Return Inspection
+const fulfilmentByOrder = new Map<
+  string,
+  {
+    orderNumber: string;
+    stage: "awaiting_allocation" | "allocated" | "picking" | "picked" | "quality_checked" | "packing" | "packed" | "outbound_ready" | "handed_over";
+    history: Array<{ stage: string; actorName: string; note: string; atUtc: string }>;
+  }
+>();
+const processedWebhookEventIds = new Set<string>();
+
+app.get("/api/v1/admin/inventory/movements", authLimiter, (req: TenantScopedRequest, res: Response) => {
+  const user = requirePermission("inventory.write", req, res);
+  if (!user) return;
+  res.json({ movements: stockMovementsByTenant.get(req.tenantId!) ?? [] });
+});
+
+app.post("/api/v1/admin/inventory/reserve", authLimiter, async (req: TenantScopedRequest, res: Response) => {
+  const user = requirePermission("inventory.reserve", req, res);
+  if (!user) return;
+  const tenantId = req.tenantId!;
+  const orderNumber = typeof req.body?.orderNumber === "string" ? req.body.orderNumber.trim() : "";
+  const productId = Number(req.body?.productId);
+  const quantity = Math.round(Number(req.body?.quantity));
+  if (!orderNumber || !Number.isFinite(productId) || !Number.isInteger(quantity) || quantity <= 0) {
+    sendValidationProblem(res, { Reservation: ["Valid orderNumber, productId, and positive integer quantity are required."] });
+    return;
+  }
+  const order = ordersByNumber.get(orderNumber);
+  if (!order || order.tenantId !== tenantId) {
+    sendProblem(res, 404, "Order not found", "No order matches that number.");
+    return;
+  }
+  const verification = orderVerificationByOrder.get(orderNumber);
+  if (order.status !== "Confirmed" && verification?.verificationStatus !== "confirmed") {
+    sendProblem(res, 409, "Order not confirmed", "Only confirmed orders may reserve warehouse stock.");
+    return;
+  }
+  const product = getProductById(tenantId, productId);
+  if (!product) {
+    sendProblem(res, 404, "Product not found", "Product does not exist.");
+    return;
+  }
+  const available = computeAvailableQty(product);
+  if (available < quantity) {
+    sendProblem(
+      res,
+      409,
+      "Insufficient available stock",
+      `Requested ${quantity} unit(s) of ${product.name}, but only ${available} available.`,
+      "https://tools.ietf.org/html/rfc9110#section-15.5.10"
+    );
+    return;
+  }
+  product.reservedQty += quantity;
+  product.inStock = computeAvailableQty(product) > 0;
+  catalogRevision += 1;
+  recordStockMovement({
+    tenantId,
+    productId: product.id,
+    productName: product.name,
+    movementType: "reservation",
+    deltaQty: -quantity,
+    balanceAfter: computeAvailableQty(product),
+    reason: `Reserved for order ${orderNumber}`,
+    actorName: user.fullName,
+    actorRole: user.role,
+  });
+  if (pgStore) await flushPostgresNow();
+  res.json({ orderNumber, productId: product.id, reservedQty: product.reservedQty, availableQty: computeAvailableQty(product) });
+});
+
+app.post("/api/v1/admin/warehouse/fulfilment/:orderNumber", authLimiter, async (req: TenantScopedRequest, res: Response) => {
+  const user = requireBearerUser(req, res);
+  if (!user) return;
+  if (
+    !userHasPermission(user, "warehouse.pick") &&
+    !userHasPermission(user, "warehouse.qc") &&
+    !userHasPermission(user, "warehouse.pack") &&
+    !userHasPermission(user, "dispatch.handover.record")
+  ) {
+    sendProblem(res, 403, "Forbidden", "Requires warehouse fulfilment permission.");
+    return;
+  }
+  const orderNumber = paramString(req.params.orderNumber).trim();
+  const order = ordersByNumber.get(orderNumber);
+  if (!order || order.tenantId !== req.tenantId!) {
+    sendProblem(res, 404, "Order not found", "No order matches that number.");
+    return;
+  }
+  const validStages = ["allocated", "picking", "picked", "quality_checked", "packing", "packed", "outbound_ready", "handed_over"] as const;
+  const nextStage = validStages.includes(req.body?.stage) ? (req.body.stage as (typeof validStages)[number]) : "picking";
+  const note = typeof req.body?.note === "string" ? stripControlChars(req.body.note).slice(0, 160) : "";
+  const existing = fulfilmentByOrder.get(orderNumber) ?? { orderNumber, stage: "awaiting_allocation" as const, history: [] };
+  existing.stage = nextStage;
+  existing.history.push({ stage: nextStage, actorName: user.fullName, note, atUtc: new Date().toISOString() });
+  fulfilmentByOrder.set(orderNumber, existing);
+  if (nextStage === "handed_over") {
+    order.stageIndex = 2;
+    order.status = "Out for delivery";
+    orderRevision += 1;
+    opsEngine.emitEvent({
+      tenantId: req.tenantId!,
+      eventType: "logistics.courier_handover",
+      correlationId: orderNumber,
+      idempotencyKey: `logistics.courier_handover:${orderNumber}`,
+      payload: { entityType: "order", entityId: orderNumber },
+    });
+  } else if (nextStage === "picked") {
+    opsEngine.emitEvent({
+      tenantId: req.tenantId!,
+      eventType: "warehouse.picking_completed",
+      correlationId: orderNumber,
+      idempotencyKey: `warehouse.picking_completed:${orderNumber}`,
+      payload: { entityType: "order", entityId: orderNumber },
+    });
+  } else if (nextStage === "packed") {
+    opsEngine.emitEvent({
+      tenantId: req.tenantId!,
+      eventType: "warehouse.packing_completed",
+      correlationId: orderNumber,
+      idempotencyKey: `warehouse.packing_completed:${orderNumber}`,
+      payload: { entityType: "order", entityId: orderNumber },
+    });
+  }
+  if (pgStore) await flushPostgresNow();
+  res.json(existing);
+});
+
+app.post("/api/v1/admin/inventory/return-inspect", authLimiter, async (req: TenantScopedRequest, res: Response) => {
+  const user = requirePermission("inventory.write", req, res);
+  if (!user) return;
+  const tenantId = req.tenantId!;
+  const productId = Number(req.body?.productId);
+  const quantity = Math.round(Number(req.body?.quantity));
+  const grade = (["sellable", "damaged", "quarantine", "write_off"] as const).includes(req.body?.grade)
+    ? (req.body.grade as "sellable" | "damaged" | "quarantine" | "write_off")
+    : null;
+  if (!Number.isFinite(productId) || !Number.isInteger(quantity) || quantity <= 0 || !grade) {
+    sendValidationProblem(res, { ReturnInspection: ["Provide valid productId, positive quantity, and grade (sellable|damaged|quarantine|write_off)."] });
+    return;
+  }
+  const product = getProductById(tenantId, productId);
+  if (!product) {
+    sendProblem(res, 404, "Product not found", "Product does not exist.");
+    return;
+  }
+  if (grade === "sellable") {
+    product.onHandQty += quantity;
+    product.inStock = computeAvailableQty(product) > 0;
+  }
+  catalogRevision += 1;
+  recordStockMovement({
+    tenantId,
+    productId: product.id,
+    productName: product.name,
+    movementType: grade === "write_off" ? "write_off" : "return",
+    deltaQty: grade === "sellable" ? quantity : 0,
+    balanceAfter: computeAvailableQty(product),
+    reason: `Return inspected (${grade})`,
+    actorName: user.fullName,
+    actorRole: user.role,
+  });
+  if (pgStore) await flushPostgresNow();
+  res.json({ productId: product.id, grade, onHandQty: product.onHandQty, availableQty: computeAvailableQty(product) });
+});
+
+app.post("/api/v1/admin/shipments/webhook", authLimiter, async (req: TenantScopedRequest, res: Response) => {
+  const user = requirePermission("shipments.update", req, res);
+  if (!user) return;
+  const eventId = typeof req.body?.eventId === "string" ? req.body.eventId.trim() : "";
+  const orderNumber = typeof req.body?.orderNumber === "string" ? req.body.orderNumber.trim() : "";
+  const status = typeof req.body?.status === "string" ? req.body.status.trim() : "delivered";
+  if (!eventId || !orderNumber) {
+    sendValidationProblem(res, { Webhook: ["eventId and orderNumber are required."] });
+    return;
+  }
+  if (processedWebhookEventIds.has(eventId)) {
+    res.json({ deduplicated: true, eventId, orderNumber });
+    return;
+  }
+  const order = ordersByNumber.get(orderNumber);
+  if (!order || order.tenantId !== req.tenantId!) {
+    sendProblem(res, 404, "Order not found", "No order matches that number.");
+    return;
+  }
+  processedWebhookEventIds.add(eventId);
+  if (status === "delivered") {
+    order.stageIndex = 3;
+    order.status = "Delivered";
+    orderRevision += 1;
+    opsEngine.emitEvent({
+      tenantId: req.tenantId!,
+      eventType: "logistics.delivered",
+      correlationId: orderNumber,
+      idempotencyKey: `logistics.delivered:${orderNumber}:${eventId}`,
+      payload: { entityType: "order", entityId: orderNumber, eventId },
+    });
+  } else if (status === "failed_delivery" || status === "rto") {
+    opsEngine.createException({
+      tenantId: req.tenantId!,
+      correlationId: orderNumber,
+      exceptionType: status === "rto" ? "rto" : "failed_delivery",
+      ownerDepartment: "logistics",
+      priority: "high",
+      reason: `Courier webhook reported ${status} for ${orderNumber}`,
+      entityType: "order",
+      entityId: orderNumber,
+      actorId: user.id,
+      actorName: user.fullName,
+      actorRole: user.role,
+    });
+  }
+  if (pgStore) await flushPostgresNow();
+  res.json({ deduplicated: false, eventId, orderNumber, orderStatus: order.status });
+});
+
+// Stage 6: Logistics COD Collection & Finance Bank Settlement Reconciliation (separated duties)
+app.get("/api/v1/admin/logistics/cod-reconciliation", authLimiter, (req: TenantScopedRequest, res: Response) => {
+  const user = requireBearerUser(req, res);
+  if (!user) return;
+  if (
+    !userHasPermission(user, "cod.collection.record") &&
+    !userHasPermission(user, "finance.reconcile")
+  ) {
+    sendProblem(res, 403, "Forbidden", "Requires Logistics COD or Finance reconciliation permission.");
+    return;
+  }
+  const tenantOrders = [...ordersByNumber.values()].filter((o) => o.tenantId === req.tenantId!);
+  const records = tenantOrders.map((o) => {
+    const rec = codReconciliationByOrder.get(o.orderNumber);
+    const paymentMethod = o.paymentMethod ?? "cash_on_delivery";
+    return {
+      orderNumber: o.orderNumber,
+      customerName: o.customerName ?? "Storefront Customer",
+      orderStatus: o.status,
+      paymentMethod,
+      total: o.total,
+      codStatus: rec?.codStatus ?? (paymentMethod === "cash_on_delivery" ? "pending_collection" : "bank_reconciled"),
+      courierFee: rec?.courierFee ?? o.deliveryFee,
+      netSettled: rec?.netSettled ?? (paymentMethod === "cash_on_delivery" ? 0 : o.total),
+      bankRef: rec?.bankRef ?? "",
+      reconciledAtUtc: rec?.reconciledAtUtc ?? null,
+    };
+  });
+  res.json({ records });
+});
+
+app.post("/api/v1/admin/logistics/cod-reconciliation/:orderNumber", authLimiter, (req: TenantScopedRequest, res: Response) => {
+  const user = requireBearerUser(req, res);
+  if (!user) return;
+  const codStatus = (["pending_collection", "collected_pending_remittance", "bank_reconciled"] as const).includes(
+    req.body?.codStatus as "bank_reconciled"
+  )
+    ? (req.body.codStatus as CodReconciliationRecord["codStatus"])
+    : "bank_reconciled";
+
+  if (codStatus === "bank_reconciled") {
+    if (!userHasPermission(user, "finance.reconcile")) {
+      sendProblem(res, 403, "Forbidden", "Only Finance (finance.reconcile) can mark COD bank-reconciled.");
+      return;
+    }
+  } else if (!userHasPermission(user, "cod.collection.record") && !userHasPermission(user, "finance.reconcile")) {
+    sendProblem(res, 403, "Forbidden", "Requires Logistics COD collection or Finance permission.");
+    return;
+  }
+
+  const order = ordersByNumber.get(paramString(req.params.orderNumber).trim());
+  if (!order || order.tenantId !== req.tenantId!) {
+    sendProblem(res, 404, "Order not found", "No order matches that number.");
+    return;
+  }
+  const courierFee = Math.max(0, Math.round(Number(req.body?.courierFee ?? order.deliveryFee) || 0));
+  const netSettled = Math.max(0, Math.round(Number(req.body?.netSettled ?? Math.max(0, order.total - courierFee)) || 0));
+  const bankRef = typeof req.body?.bankRef === "string" ? stripControlChars(req.body.bankRef).slice(0, 80) : "";
+  if (codStatus === "bank_reconciled" && !bankRef) {
+    sendValidationProblem(res, { BankRef: ["Bank remittance reference is required to mark COD reconciled."] });
+    return;
+  }
+  const record: CodReconciliationRecord = {
+    orderNumber: order.orderNumber,
+    codStatus,
+    courierFee,
+    netSettled,
+    bankRef,
+    reconciledBy: user.fullName,
+    reconciledAtUtc: new Date().toISOString(),
+  };
+  codReconciliationByOrder.set(order.orderNumber, record);
+  res.json(record);
+});
+
+// ---------------------------------------------------------------------------
+// Phase 2–7: Organisational Hierarchy, Multi-Role RBAC, Approval Engine,
+// Commercial Research/Suppliers, Finance & Owner Executive Intelligence
+// ---------------------------------------------------------------------------
+
+const DEPARTMENTS_CATALOG = [
+  { id: "executive", name: "Executive Management", stageNumber: 7, description: "Owner / CEO company-wide intelligence & approvals" },
+  { id: "commercial", name: "Commercial & Sourcing", stageNumber: 1, description: "Product research, suppliers, landed cost, pricing & offer readiness" },
+  { id: "marketing", name: "Business Development & Marketing", stageNumber: 2, description: "Campaigns, content, channel activity & demand signals" },
+  { id: "customer_service", name: "Customer Service & Social Commerce", stageNumber: 3, description: "Unified inbox, catalog answers, leads & draft orders" },
+  { id: "order_management", name: "Sales & Order Management", stageNumber: 4, description: "Order verification, confirmation gate & holds" },
+  { id: "operations", name: "Operations, Inventory & Warehouse", stageNumber: 5, description: "Stock ledger, reservations, picking, QC, packing & dispatch" },
+  { id: "logistics", name: "Logistics & Delivery", stageNumber: 6, description: "Delivery zones, courier booking, tracking, RTO & COD collection" },
+  { id: "finance", name: "Finance & Accounts", stageNumber: 6, description: "Transactions, COD/bank reconciliation, expenses, refunds & P&L" },
+] as const;
+
+interface ApprovalRequestRecord {
+  id: string;
+  tenantId: string;
+  actionType: "new_product" | "price_change" | "campaign_budget" | "stock_adjustment" | "refund" | "cod_reconciliation";
+  targetType: string;
+  targetId: string;
+  targetLabel: string;
+  initiatorId: string;
+  initiatorName: string;
+  status: "pending" | "approved" | "rejected" | "changes_requested";
+  payload: Record<string, unknown>;
+  decidedBy: string | null;
+  decidedAtUtc: string | null;
+  decisionNote: string;
+  createdAtUtc: string;
+}
+
+interface SupplierRecord {
+  id: string;
+  tenantId: string;
+  name: string;
+  contactPerson: string;
+  phone: string;
+  email: string;
+  country: string;
+  paymentTerms: string;
+  moq: number;
+  leadTimeDays: number;
+  rating: number;
+}
+
+interface ProductResearchRecord {
+  id: string;
+  tenantId: string;
+  productName: string;
+  categoryId: string;
+  supplierName: string;
+  competitorPrice: number;
+  estimatedLandedCost: number;
+  targetSellingPrice: number;
+  estimatedMarginPct: number;
+  status: "research" | "feasibility" | "commercial_review" | "approved" | "rejected";
+  notes: string;
+  createdAtUtc: string;
+}
+
+interface FinanceExpenseRecord {
+  id: string;
+  tenantId: string;
+  category: string;
+  description: string;
+  amount: number;
+  recordedBy: string;
+  createdAtUtc: string;
+}
+
+const approvalRequestsByTenant = new Map<string, ApprovalRequestRecord[]>();
+const suppliersByTenant = new Map<string, SupplierRecord[]>();
+const researchByTenant = new Map<string, ProductResearchRecord[]>();
+const expensesByTenant = new Map<string, FinanceExpenseRecord[]>();
+
+function getTenantSuppliers(tenantId: string): SupplierRecord[] {
+  if (!suppliersByTenant.has(tenantId)) {
+    suppliersByTenant.set(tenantId, [
+      {
+        id: "sup_dhaka_guild",
+        tenantId,
+        name: "Dhaka Artisan Guild",
+        contactPerson: "Kamrul Hasan",
+        phone: "01711002233",
+        email: "supply@dhakaartisan.bd",
+        country: "Bangladesh",
+        paymentTerms: "Net 15",
+        moq: 10,
+        leadTimeDays: 5,
+        rating: 4.8,
+      },
+      {
+        id: "sup_narayanganj",
+        tenantId,
+        name: "Narayanganj Weavers Co.",
+        contactPerson: "Farida Begum",
+        phone: "01819334455",
+        email: "orders@narayanganjweavers.bd",
+        country: "Bangladesh",
+        paymentTerms: "50% Advance / 50% Delivery",
+        moq: 15,
+        leadTimeDays: 4,
+        rating: 4.6,
+      },
+    ]);
+  }
+  return suppliersByTenant.get(tenantId)!;
+}
+
+function getTenantResearch(tenantId: string): ProductResearchRecord[] {
+  if (!researchByTenant.has(tenantId)) {
+    researchByTenant.set(tenantId, [
+      {
+        id: "res_101",
+        tenantId,
+        productName: "Handloom Muslin Gift Wrap Set",
+        categoryId: "gifts",
+        supplierName: "Narayanganj Weavers Co.",
+        competitorPrice: 2400,
+        estimatedLandedCost: 1150,
+        targetSellingPrice: 2200,
+        estimatedMarginPct: 48,
+        status: "commercial_review",
+        notes: "Strong Eid corporate gifting demand in Gulshan/Banani.",
+        createdAtUtc: new Date(Date.now() - 86_400_000).toISOString(),
+      },
+    ]);
+  }
+  return researchByTenant.get(tenantId)!;
+}
+
+app.get("/api/v1/admin/departments", authLimiter, (req: TenantScopedRequest, res: Response) => {
+  const user = requireBearerUser(req, res);
+  if (!user) return;
+  res.json({ departments: DEPARTMENTS_CATALOG });
+});
+
+app.get("/api/v1/admin/roles", authLimiter, (req: TenantScopedRequest, res: Response) => {
+  const user = requireBearerUser(req, res);
+  if (!user) return;
+  res.json({
+    roles: VALID_ROLES.map((id) => ({
+      id,
+      ...ROLE_METADATA[id],
+      permissionCount: ROLE_METADATA[id].permissions.length,
+    })),
+  });
+});
+
+app.get("/api/v1/admin/permissions", authLimiter, (req: TenantScopedRequest, res: Response) => {
+  const user = requireBearerUser(req, res);
+  if (!user) return;
+  res.json({ capabilities: CAPABILITY_CATALOG, effectivePermissions: getEffectivePermissions(user) });
+});
+
+app.get("/api/v1/admin/approvals", authLimiter, (req: TenantScopedRequest, res: Response) => {
+  const user = requireBearerUser(req, res);
+  if (!user) return;
+  if (!userHasPermission(user, "approvals.view") && !userHasPermission(user, "staff.view")) {
+    sendProblem(res, 403, "Forbidden", "Requires approvals.view permission.");
+    return;
+  }
+  res.json({ requests: approvalRequestsByTenant.get(req.tenantId!) ?? [] });
+});
+
+app.post("/api/v1/admin/approvals", authLimiter, (req: TenantScopedRequest, res: Response) => {
+  const user = requireBearerUser(req, res);
+  if (!user) return;
+  if (user.role === "customer") {
+    sendProblem(res, 403, "Forbidden", "Customers cannot initiate internal approval requests.");
+    return;
+  }
+  const body = (req.body ?? {}) as Record<string, unknown>;
+  const actionType = (["new_product", "price_change", "campaign_budget", "stock_adjustment", "refund", "cod_reconciliation"] as const).includes(
+    body.actionType as "new_product"
+  )
+    ? (body.actionType as ApprovalRequestRecord["actionType"])
+    : "price_change";
+  const targetId = typeof body.targetId === "string" ? stripControlChars(body.targetId) : "general";
+  const targetLabel = typeof body.targetLabel === "string" ? stripControlChars(body.targetLabel) : actionType;
+  const reqRow: ApprovalRequestRecord = {
+    id: `apr_${crypto.randomUUID().slice(0, 8)}`,
+    tenantId: req.tenantId!,
+    actionType,
+    targetType: typeof body.targetType === "string" ? stripControlChars(body.targetType) : "record",
+    targetId,
+    targetLabel,
+    initiatorId: user.id,
+    initiatorName: user.fullName,
+    status: "pending",
+    payload: typeof body.payload === "object" && body.payload !== null ? (body.payload as Record<string, unknown>) : {},
+    decidedBy: null,
+    decidedAtUtc: null,
+    decisionNote: "",
+    createdAtUtc: new Date().toISOString(),
+  };
+  const list = approvalRequestsByTenant.get(req.tenantId!) ?? [];
+  list.unshift(reqRow);
+  approvalRequestsByTenant.set(req.tenantId!, list);
+  res.status(201).json(reqRow);
+});
+
+app.post("/api/v1/admin/approvals/:requestId/decide", authLimiter, (req: TenantScopedRequest, res: Response) => {
+  const actor = requirePermission("approvals.authorise", req, res);
+  if (!actor) return;
+  const list = approvalRequestsByTenant.get(req.tenantId!) ?? [];
+  const row = list.find((r) => r.id === paramString(req.params.requestId));
+  if (!row) {
+    sendProblem(res, 404, "Approval request not found", "No approval request matches that ID.");
+    return;
+  }
+  if (row.initiatorId === actor.id) {
+    sendProblem(
+      res,
+      403,
+      "Separation of duties violation",
+      "You cannot approve or decide your own transaction when independent approval is required.",
+      "https://tools.ietf.org/html/rfc9110#section-15.5.4"
+    );
+    return;
+  }
+  const decision = (["approved", "rejected", "changes_requested"] as const).includes(req.body?.decision)
+    ? (req.body.decision as ApprovalRequestRecord["status"])
+    : "approved";
+  row.status = decision;
+  row.decidedBy = actor.fullName;
+  row.decidedAtUtc = new Date().toISOString();
+  row.decisionNote = typeof req.body?.note === "string" ? stripControlChars(req.body.note).slice(0, 200) : "";
+  recordAuditLog({
+    tenantId: req.tenantId!,
+    actor,
+    action: `approval.${decision}`,
+    targetType: "system",
+    targetId: row.id,
+    targetLabel: row.targetLabel,
+    reason: row.decisionNote || `Approval ${decision}`,
+    metadata: { actionType: row.actionType, initiatorId: row.initiatorId },
+  });
+  res.json(row);
+});
+
+// Stage 1: Suppliers & Product Research
+app.get("/api/v1/admin/suppliers", authLimiter, (req: TenantScopedRequest, res: Response) => {
+  const user = requirePermission("suppliers.manage", req, res);
+  if (!user) return;
+  res.json({ suppliers: getTenantSuppliers(req.tenantId!) });
+});
+
+app.post("/api/v1/admin/suppliers", authLimiter, (req: TenantScopedRequest, res: Response) => {
+  const user = requirePermission("suppliers.manage", req, res);
+  if (!user) return;
+  const body = (req.body ?? {}) as Record<string, unknown>;
+  const name = typeof body.name === "string" ? stripControlChars(body.name) : "";
+  if (name.length < 2) {
+    sendValidationProblem(res, { Name: ["Supplier name is required."] });
+    return;
+  }
+  const supplier: SupplierRecord = {
+    id: `sup_${crypto.randomUUID().slice(0, 8)}`,
+    tenantId: req.tenantId!,
+    name,
+    contactPerson: typeof body.contactPerson === "string" ? stripControlChars(body.contactPerson) : "Account Rep",
+    phone: typeof body.phone === "string" ? stripControlChars(body.phone) : "",
+    email: typeof body.email === "string" ? stripControlChars(body.email) : "",
+    country: typeof body.country === "string" ? stripControlChars(body.country) : "Bangladesh",
+    paymentTerms: typeof body.paymentTerms === "string" ? stripControlChars(body.paymentTerms) : "Net 15",
+    moq: Math.max(1, Math.round(Number(body.moq) || 10)),
+    leadTimeDays: Math.max(0, Math.round(Number(body.leadTimeDays) || 5)),
+    rating: Math.min(5, Math.max(1, Number(body.rating) || 4.5)),
+  };
+  const list = getTenantSuppliers(req.tenantId!);
+  list.unshift(supplier);
+  res.status(201).json(supplier);
+});
+
+app.get("/api/v1/admin/commercial/research", authLimiter, (req: TenantScopedRequest, res: Response) => {
+  const user = requirePermission("products.view", req, res);
+  if (!user) return;
+  res.json({ items: getTenantResearch(req.tenantId!) });
+});
+
+app.post("/api/v1/admin/commercial/research", authLimiter, (req: TenantScopedRequest, res: Response) => {
+  const user = requirePermission("products.create", req, res);
+  if (!user) return;
+  const body = (req.body ?? {}) as Record<string, unknown>;
+  const productName = typeof body.productName === "string" ? stripControlChars(body.productName) : "";
+  if (productName.length < 2) {
+    sendValidationProblem(res, { ProductName: ["Product name is required."] });
+    return;
+  }
+  const cost = Math.max(0, Math.round(Number(body.estimatedLandedCost) || 0));
+  const price = Math.max(1, Math.round(Number(body.targetSellingPrice) || 100));
+  const item: ProductResearchRecord = {
+    id: `res_${crypto.randomUUID().slice(0, 8)}`,
+    tenantId: req.tenantId!,
+    productName,
+    categoryId: typeof body.categoryId === "string" ? stripControlChars(body.categoryId) : "gifts",
+    supplierName: typeof body.supplierName === "string" ? stripControlChars(body.supplierName) : "Dhaka Artisan Guild",
+    competitorPrice: Math.max(0, Math.round(Number(body.competitorPrice) || price)),
+    estimatedLandedCost: cost,
+    targetSellingPrice: price,
+    estimatedMarginPct: Math.round(((price - cost) / price) * 100),
+    status: "research",
+    notes: typeof body.notes === "string" ? stripControlChars(body.notes) : "",
+    createdAtUtc: new Date().toISOString(),
+  };
+  const list = getTenantResearch(req.tenantId!);
+  list.unshift(item);
+  res.status(201).json(item);
+});
+
+// Stage 6B: Dedicated Finance Workspace (separated from Logistics)
+app.get("/api/v1/admin/finance/summary", authLimiter, (req: TenantScopedRequest, res: Response) => {
+  const user = requirePermission("finance.transactions.view", req, res);
+  if (!user) return;
+  const tenantId = req.tenantId!;
+  const tenantOrders = [...ordersByNumber.values()].filter((o) => o.tenantId === tenantId);
+  const revenue = tenantOrders.reduce((sum, o) => sum + o.total, 0);
+  const cogs = tenantOrders.reduce((sum, o) => {
+    const orderCost = o.items.reduce((s, item) => {
+      const prod = getProductById(tenantId, item.productId);
+      const unitCost = prod?.landedCost ?? Math.round(item.unitPrice * 0.58);
+      return s + unitCost * item.quantity;
+    }, 0);
+    return sum + orderCost;
+  }, 0);
+  const expensesList = expensesByTenant.get(tenantId) ?? [];
+  const operatingExpenses = expensesList.reduce((sum, e) => sum + e.amount, 0);
+  const codReconciled = [...codReconciliationByOrder.values()]
+    .filter((r) => r.codStatus === "bank_reconciled")
+    .reduce((sum, r) => sum + r.netSettled, 0);
+  res.json({
+    revenue,
+    cogs,
+    grossProfit: revenue - cogs,
+    operatingExpenses,
+    netProfit: revenue - cogs - operatingExpenses,
+    codReconciled,
+    expenses: expensesList,
+  });
+});
+
+app.post("/api/v1/admin/finance/expenses", authLimiter, (req: TenantScopedRequest, res: Response) => {
+  const user = requirePermission("finance.expenses.manage", req, res);
+  if (!user) return;
+  const body = (req.body ?? {}) as Record<string, unknown>;
+  const amount = Math.round(Number(body.amount) || 0);
+  const description = typeof body.description === "string" ? stripControlChars(body.description) : "";
+  if (amount <= 0 || !description) {
+    sendValidationProblem(res, { Expense: ["Valid positive amount and description are required."] });
+    return;
+  }
+  const expense: FinanceExpenseRecord = {
+    id: `exp_${crypto.randomUUID().slice(0, 8)}`,
+    tenantId: req.tenantId!,
+    category: typeof body.category === "string" ? stripControlChars(body.category) : "Operations",
+    description,
+    amount,
+    recordedBy: user.fullName,
+    createdAtUtc: new Date().toISOString(),
+  };
+  const list = expensesByTenant.get(req.tenantId!) ?? [];
+  list.unshift(expense);
+  expensesByTenant.set(req.tenantId!, list);
+  res.status(201).json(expense);
+});
+
+// Stage 7: Owner Executive Intelligence (Owner-only)
+app.get("/api/v1/admin/analytics/executive", authLimiter, (req: TenantScopedRequest, res: Response) => {
+  const user = requirePermission("analytics.executive.view", req, res);
+  if (!user) return;
+  const tenantId = req.tenantId!;
+  const tenantProducts = getTenantProducts(tenantId);
+  const tenantOrders = [...ordersByNumber.values()].filter((o) => o.tenantId === tenantId);
+  const campaigns = getTenantCampaigns(tenantId);
+  const inbox = getTenantInbox(tenantId);
+  const revenue = tenantOrders.reduce((s, o) => s + o.total, 0);
+  res.json({
+    commercial: {
+      totalProducts: tenantProducts.length,
+      offerReadyCount: tenantProducts.filter((p) => p.offerReady !== false).length,
+      researchPipeline: getTenantResearch(tenantId).length,
+    },
+    marketing: {
+      activeCampaigns: campaigns.filter((c) => c.status === "Active").length,
+      totalBudget: campaigns.reduce((s, c) => s + c.budgetMinor, 0),
+    },
+    customerService: {
+      openConversations: inbox.filter((c) => c.status !== "resolved").length,
+      draftOrdersCreated: inbox.filter((c) => c.linkedOrderNumber !== null).length,
+    },
+    sales: {
+      totalOrders: tenantOrders.length,
+      revenue,
+      averageOrderValue: tenantOrders.length > 0 ? Math.round(revenue / tenantOrders.length) : 0,
+    },
+    operations: {
+      lowStockCount: tenantProducts.filter((p) => computeStockStatus(p) === "low_stock").length,
+      outOfStockCount: tenantProducts.filter((p) => computeStockStatus(p) === "out_of_stock").length,
+    },
+    finance: {
+      reconciledOrders: [...codReconciliationByOrder.values()].filter((r) => r.codStatus === "bank_reconciled").length,
+      pendingApprovals: (approvalRequestsByTenant.get(tenantId) ?? []).filter((a) => a.status === "pending").length,
+    },
+  });
+});
+
+// Wire Event-Driven Work Centre, Workflow Engine, Communication, Exceptions & Intelligence
+opsEngine.setAuditHook((entry) => {
+  const actorUser = usersById.get(entry.actorId);
+  recordAuditLog({
+    tenantId: entry.tenantId,
+    actor: actorUser ?? {
+      id: entry.actorId,
+      fullName: entry.actorName,
+      email: "system@zipgrip.local",
+      role: entry.actorRole as UserRole,
+      status: "active",
+      capabilityOverrides: [],
+      passwordHash: "",
+      createdAtUtc: new Date().toISOString(),
+    },
+    action: entry.action,
+    targetType: entry.targetType,
+    targetId: entry.targetId,
+    targetLabel: entry.targetLabel,
+    reason: entry.reason,
+    metadata: entry.metadata,
+  });
+});
+
+registerProductMasterRoutes(app, {
+  authLimiter,
+  requireBearerUser: (req, res) => requireBearerUser(req as TenantScopedRequest, res),
+  requirePermission: (perm, req, res) => requirePermission(perm as Permission, req as TenantScopedRequest, res),
+  sendProblem,
+  sendValidationProblem,
+  stripControlChars,
+  getProductById: (tenantId, productId) => getProductById(tenantId, productId),
+  bumpCatalogRevision: () => {
+    catalogRevision += 1;
+  },
+  onProductPriceChanged: (tenantId, productId, newPrice) => {
+    for (const order of ordersByNumber.values()) {
+      if (order.tenantId !== tenantId) continue;
+      const containsProduct = order.items.some((i) => i.productId === productId);
+      if (!containsProduct) continue;
+      const isDraftOrUnverified =
+        order.status === "New / Pending Review" || order.status === "On Hold (Order Mgmt)";
+      if (isDraftOrUnverified) {
+        (order as OrderRecord & { needsRevalidation?: boolean }).needsRevalidation = true;
+        opsEngine.createTask({
+          tenantId,
+          correlationId: order.orderNumber,
+          title: `Revalidate draft order ${order.orderNumber} after price change`,
+          description: `Product #${productId} updated to ${newPrice}; confirm updated price with customer before verification.`,
+          departmentId: "order_management",
+          assignedRole: "order_management",
+          createdById: "system_impact",
+          createdByName: "Product Impact Engine",
+          createdByRole: "owner",
+          entityType: "order",
+          entityId: order.orderNumber,
+          priority: "high",
+        });
+      }
+      // Confirmed orders intentionally preserve their original unitPrice, subtotal, and total.
+    }
+  },
+  onProductDiscontinued: (tenantId, productId) => {
+    for (const cmp of getTenantCampaigns(tenantId)) {
+      if (cmp.productId === productId && cmp.status === "Active") {
+        cmp.status = "Paused";
+      }
+    }
+    opsEngine.createException({
+      tenantId,
+      correlationId: `disc_${productId}`,
+      exceptionType: "supplier_delay",
+      ownerDepartment: "customer_service",
+      priority: "high",
+      reason: `Product #${productId} discontinued — review any open obligations & pause marketing.`,
+      entityType: "product",
+      entityId: String(productId),
+      actorId: "system_lifecycle",
+      actorName: "Product Lifecycle Engine",
+      actorRole: "owner",
+    });
+  },
+  getProductOrderStats: (tenantId, productId) => {
+    const activeCampaignCount = getTenantCampaigns(tenantId).filter(
+      (c) => c.productId === productId && c.status === "Active"
+    ).length;
+    let draftOrderCount = 0;
+    let confirmedOrderCount = 0;
+    for (const o of ordersByNumber.values()) {
+      if (o.tenantId !== tenantId) continue;
+      if (!o.items.some((i) => i.productId === productId)) continue;
+      if (o.status === "New / Pending Review" || o.status === "On Hold (Order Mgmt)") {
+        draftOrderCount += 1;
+      } else {
+        confirmedOrderCount += 1;
+      }
+    }
+    return { activeCampaignCount, draftOrderCount, confirmedOrderCount };
+  },
+  recordAudit: (entry) => {
+    const actorUser = usersById.get(entry.actor.id);
+    recordAuditLog({
+      tenantId: entry.tenantId,
+      actor: actorUser ?? {
+        id: entry.actor.id,
+        fullName: entry.actor.fullName,
+        email: "system@zipgrip.local",
+        role: entry.actor.role as UserRole,
+        status: "active",
+        capabilityOverrides: [],
+        passwordHash: "",
+        createdAtUtc: new Date().toISOString(),
+      },
+      action: entry.action,
+      targetType: entry.targetType,
+      targetId: entry.targetId,
+      targetLabel: entry.targetLabel,
+      reason: entry.reason,
+      metadata: entry.metadata,
+    });
+  },
+});
+
+registerOpsRoutes(app, {
+  authLimiter,
+  requireBearerUser: (req, res) => requireBearerUser(req as TenantScopedRequest, res),
+  requirePermission: (perm, req, res) => requirePermission(perm as Permission, req as TenantScopedRequest, res),
+  userHasPermission: (u, perm) => userHasPermission(u as UserRecord, perm as Permission),
+  sendProblem,
+  sendValidationProblem,
+  stripControlChars,
+  getAuditLogs: (tenantId) => auditLogs.filter((a) => a.tenantId === tenantId),
+  getIntelligenceSnapshot: (tenantId) => {
+    const tenantProducts = getTenantProducts(tenantId);
+    const tenantOrders = [...ordersByNumber.values()].filter((o) => o.tenantId === tenantId);
+    const totalRevenue = tenantOrders.reduce((sum, o) => sum + o.total, 0);
+    const cogs = tenantOrders.reduce((sum, o) => {
+      const orderCost = o.items.reduce((s, item) => {
+        const prod = getProductById(tenantId, item.productId);
+        const unitCost = prod?.landedCost ?? Math.round(item.unitPrice * 0.58);
+        return s + unitCost * item.quantity;
+      }, 0);
+      return sum + orderCost;
+    }, 0);
+    const grossProfit = totalRevenue - cogs;
+    const operatingExpenses = (expensesByTenant.get(tenantId) ?? []).reduce((s, e) => s + e.amount, 0);
+    const netProfit = grossProfit - operatingExpenses;
+    let codReconciled = 0;
+    let codOutstanding = 0;
+    for (const o of tenantOrders) {
+      const rec = codReconciliationByOrder.get(o.orderNumber);
+      if (rec?.codStatus === "bank_reconciled") {
+        codReconciled += rec.netSettled || Math.max(0, o.total - rec.courierFee);
+      } else if ((o.paymentMethod ?? "cash_on_delivery") === "cash_on_delivery") {
+        codOutstanding += o.total;
+      }
+    }
+    const suppliers = getTenantSuppliers(tenantId);
+    const avgSupplierRating =
+      suppliers.length > 0
+        ? Math.round((suppliers.reduce((s, sup) => s + sup.rating, 0) / suppliers.length) * 10) / 10
+        : 4.5;
+    return {
+      totalOrders: tenantOrders.length,
+      confirmedOrders: tenantOrders.filter((o) => o.status !== "New / Pending Review" && o.status !== "On Hold (Order Mgmt)").length,
+      dispatchedOrders: tenantOrders.filter((o) => o.stageIndex >= 2).length,
+      deliveredOrders: tenantOrders.filter((o) => o.stageIndex >= 3 || o.status === "Delivered").length,
+      draftOrders: getTenantInbox(tenantId).filter((c) => c.linkedOrderNumber !== null).length,
+      totalRevenue,
+      cogs,
+      grossProfit,
+      operatingExpenses,
+      netProfit,
+      codOutstanding,
+      codReconciled,
+      reconciliationVariance: Math.max(0, totalRevenue - codReconciled - codOutstanding),
+      lowStockCount: tenantProducts.filter((p) => computeStockStatus(p) === "low_stock").length,
+      outOfStockCount: tenantProducts.filter((p) => computeStockStatus(p) === "out_of_stock").length,
+      totalProducts: tenantProducts.length,
+      supplierCount: suppliers.length,
+      avgSupplierRating,
+      pendingApprovals: (approvalRequestsByTenant.get(tenantId) ?? []).filter((a) => a.status === "pending").length,
+    };
+  },
+});
 
 function toAdminUserDto(u: UserRecord) {
   const orderCount = orderCountByUser.get(u.id) ?? 0;
@@ -5841,8 +7503,8 @@ app.patch(
       return;
     }
 
-    const wasActiveAdmin = target.role === "admin" && target.status === "active";
-    const remainsActiveAdmin = nextRole === "admin" && nextStatus === "active";
+    const wasActiveAdmin = target.status === "active" && userHasPermission(target, "users.manage");
+    const remainsActiveAdmin = nextStatus === "active" && nextOverrides.includes("users.manage");
     if (wasActiveAdmin && !remainsActiveAdmin && countAdmins() <= 1) {
       sendProblem(
         res,
@@ -5952,7 +7614,7 @@ app.delete(
       return;
     }
 
-    if (target.role === "admin" && target.status === "active" && countAdmins() <= 1) {
+    if (target.status === "active" && userHasPermission(target, "users.manage") && countAdmins() <= 1) {
       sendProblem(
         res,
         409,
@@ -6020,12 +7682,12 @@ app.patch(
     const body = (req.body ?? {}) as Record<string, unknown>;
     if (!isUserRole(body.role)) {
       sendValidationProblem(res, {
-        Role: ["Role must be one of: customer, support, manager, admin."],
+        Role: [`Role must be one of: ${VALID_ROLES.join(", ")}.`],
       });
       return;
     }
 
-    if (target.role === "admin" && target.status === "active" && body.role !== "admin" && countAdmins() <= 1) {
+    if (target.status === "active" && userHasPermission(target, "users.manage") && countAdmins() <= 1) {
       sendProblem(
         res,
         409,
@@ -7811,6 +9473,156 @@ async function handleOAuthCallback(req: Request, res: Response): Promise<void> {
 app.get("/auth/callback", authLimiter, handleOAuthCallback);
 app.get("/auth/callback/", authLimiter, handleOAuthCallback);
 
+// ---------------------------------------------------------------------------
+// NineCube HQ Owner-Only SSO Handoff (GET /auth/ninecube-sso?token=<jwt>)
+// ---------------------------------------------------------------------------
+
+const NINECUBE_SSO_REPLAY_TTL_MS = 2 * 60 * 1000;
+const ninecubeSsoUsedJtis = new Map<string, number>();
+
+function verifyNinecubeSsoToken(
+  token: string,
+  secret: string
+): { email: string; name: string; tenantId?: string; jti: string } | null {
+  const parts = token.split(".");
+  if (parts.length !== 3) return null;
+  const [headerB64, payloadB64, sigB64] = parts;
+  if (!headerB64 || !payloadB64 || !sigB64) return null;
+
+  const expectedSig = crypto
+    .createHmac("sha256", secret)
+    .update(`${headerB64}.${payloadB64}`)
+    .digest();
+  const actualSig = Buffer.from(sigB64, "base64url");
+  if (actualSig.length !== expectedSig.length || !crypto.timingSafeEqual(actualSig, expectedSig)) {
+    return null;
+  }
+
+  try {
+    const header = JSON.parse(Buffer.from(headerB64, "base64url").toString("utf-8")) as {
+      alg?: unknown;
+    };
+    if (header.alg !== "HS256") return null;
+
+    const payload = JSON.parse(Buffer.from(payloadB64, "base64url").toString("utf-8")) as {
+      iss?: unknown;
+      email?: unknown;
+      name?: unknown;
+      role?: unknown;
+      tenantId?: unknown;
+      jti?: unknown;
+      exp?: unknown;
+    };
+
+    if (payload.iss !== "ninecube-hq") return null;
+    if (typeof payload.email !== "string" || !EMAIL_PATTERN.test(payload.email.trim().toLowerCase())) {
+      return null;
+    }
+    if (typeof payload.jti !== "string" || payload.jti.length < 8 || payload.jti.length > 128) {
+      return null;
+    }
+    if (typeof payload.exp !== "number" || !Number.isFinite(payload.exp)) return null;
+    const nowSec = Math.floor(Date.now() / 1000);
+    if (payload.exp < nowSec) return null;
+
+    const nowMs = Date.now();
+    for (const [seenJti, expiresAtMs] of ninecubeSsoUsedJtis.entries()) {
+      if (expiresAtMs <= nowMs) {
+        ninecubeSsoUsedJtis.delete(seenJti);
+      }
+    }
+    if (ninecubeSsoUsedJtis.has(payload.jti)) {
+      return null;
+    }
+    ninecubeSsoUsedJtis.set(payload.jti, nowMs + NINECUBE_SSO_REPLAY_TTL_MS);
+
+    const cleanName =
+      typeof payload.name === "string" && payload.name.trim().length > 0
+        ? payload.name.trim().slice(0, 120)
+        : "NineCube Owner";
+
+    return {
+      email: payload.email.trim().toLowerCase(),
+      name: cleanName,
+      tenantId: typeof payload.tenantId === "string" ? payload.tenantId : undefined,
+      jti: payload.jti,
+    };
+  } catch {
+    return null;
+  }
+}
+
+app.get("/auth/ninecube-sso", sensitiveAuthLimiter, (req: TenantScopedRequest, res: Response) => {
+  const signingSecret = (process.env.NINECUBE_SIGNING_SECRET ?? "").trim();
+  if (!signingSecret) {
+    sendProblem(
+      res,
+      503,
+      "SSO not configured",
+      "NINECUBE_SIGNING_SECRET is not configured on this server.",
+      "https://tools.ietf.org/html/rfc9110#section-15.6.4"
+    );
+    return;
+  }
+
+  const rawToken = typeof req.query.token === "string" ? req.query.token.trim() : "";
+  if (!rawToken) {
+    sendProblem(
+      res,
+      401,
+      "Invalid SSO token",
+      "Missing SSO token.",
+      "https://tools.ietf.org/html/rfc9110#section-15.5.2"
+    );
+    return;
+  }
+
+  const verified = verifyNinecubeSsoToken(rawToken, signingSecret);
+  if (!verified) {
+    sendProblem(
+      res,
+      401,
+      "Invalid or expired SSO token",
+      "The NineCube SSO token is invalid, expired, or has already been used.",
+      "https://tools.ietf.org/html/rfc9110#section-15.5.2"
+    );
+    return;
+  }
+
+  let user = usersByEmail.get(verified.email);
+  if (user) {
+    if (user.status === "suspended") {
+      sendProblem(
+        res,
+        403,
+        "Account suspended",
+        "This account has been suspended. Please contact a store administrator.",
+        "https://tools.ietf.org/html/rfc9110#section-15.5.4"
+      );
+      return;
+    }
+    user.role = "owner";
+    user.status = "active";
+  } else {
+    user = {
+      id: `usr_${crypto.randomUUID()}`,
+      fullName: verified.name,
+      email: verified.email,
+      role: "owner",
+      status: "active",
+      capabilityOverrides: [],
+      passwordHash: hashPassword(crypto.randomBytes(32).toString("base64url")),
+      createdAtUtc: new Date().toISOString(),
+    };
+    usersById.set(user.id, user);
+    usersByEmail.set(verified.email, user);
+  }
+
+  issueSession(user, req.tenantId ?? "zipgrip-dhaka", req, res);
+  schedulePersistState();
+  res.redirect(302, "/admin");
+});
+
 // Unknown API routes return structured 404 JSON rather than SPA index.html
 app.use("/api", (_req, res) => {
   sendProblem(res, 404, "Endpoint not found", "The requested API endpoint does not exist.");
@@ -7883,6 +9695,10 @@ async function start(): Promise<void> {
   // Load-balancer keep-alive tuning (exceeds typical 60s ALB/Nginx idle timeouts to prevent 502 races).
   server.keepAliveTimeout = 65_000;
   server.headersTimeout = 66_000;
+
+  const uploadsDir = path.resolve(process.cwd(), "public", "uploads");
+  fs.mkdirSync(path.join(uploadsDir, "products"), { recursive: true });
+  app.use("/uploads", express.static(uploadsDir, { maxAge: "7d" }));
 
   if (!isProd) {
     const { createServer: createViteServer } = await import("vite");

@@ -95,6 +95,19 @@ export interface PgBundleRecord {
   badge: string;
 }
 
+export type PgUserRole =
+  | "customer"
+  | "commercial_sourcing"
+  | "bd_marketing"
+  | "marketing"
+  | "customer_service"
+  | "order_management"
+  | "operations_inventory"
+  | "logistics"
+  | "logistics_finance"
+  | "finance"
+  | "owner";
+
 export interface PgStateSnapshot {
   tenants: PgTenantSeed[];
   products: PgProductRecord[];
@@ -103,7 +116,7 @@ export interface PgStateSnapshot {
     id: string;
     fullName: string;
     email: string;
-    role: "customer" | "support" | "manager" | "admin";
+    role: PgUserRole;
     status?: "active" | "invited" | "suspended";
     capabilityOverrides?: string[];
     passwordHash: string;
@@ -408,10 +421,28 @@ export class PostgresStore {
 
   private async migrate(): Promise<void> {
     const schemaSql = fs.readFileSync(SCHEMA_PATH, "utf-8");
+    const roleConstraintUpgradeSql = `
+      DO $$
+      BEGIN
+        IF EXISTS (
+          SELECT 1 FROM information_schema.table_constraints
+          WHERE table_name = 'users' AND constraint_name = 'users_role_check'
+        ) THEN
+          ALTER TABLE users DROP CONSTRAINT users_role_check;
+        END IF;
+        UPDATE users SET role = 'customer_service' WHERE role = 'support';
+        UPDATE users SET role = 'order_management' WHERE role = 'manager';
+        UPDATE users SET role = 'operations_inventory' WHERE role = 'admin';
+        ALTER TABLE users ADD CONSTRAINT users_role_check CHECK (
+          role IN ('customer', 'commercial_sourcing', 'bd_marketing', 'marketing', 'customer_service', 'order_management', 'operations_inventory', 'logistics', 'logistics_finance', 'finance', 'owner')
+        );
+      END $$;
+    `;
     if (this.pool) {
       const client = await this.pool.connect();
       try {
         await client.query(schemaSql);
+        await client.query(roleConstraintUpgradeSql);
       } finally {
         client.release();
       }
@@ -420,6 +451,7 @@ export class PostgresStore {
     if (this.pglite) {
       await this.runWithPgliteLock(async () => {
         await this.pglite!.exec(schemaSql);
+        await this.pglite!.exec(roleConstraintUpgradeSql);
       });
     }
   }
@@ -634,7 +666,7 @@ export class PostgresStore {
         id: string;
         full_name: string;
         email: string;
-        role: "customer" | "support" | "manager" | "admin";
+        role: PgUserRole;
         status: "active" | "invited" | "suspended";
         capability_overrides: string[] | null;
         password_hash: string;

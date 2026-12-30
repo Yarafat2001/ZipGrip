@@ -27,6 +27,8 @@ import {
   type TestAccountCredential,
 } from "@/lib/api/oauth";
 import { ApiProblemError } from "@/lib/api/problemDetails";
+import { isStaffRole, type UserRole } from "@/lib/api/admin";
+import { getActiveHubZones } from "@/lib/api/catalogMeta";
 import { useTenant } from "@/features/tenant/TenantContext";
 import { useNotifications } from "@/features/notifications/NotificationContext";
 import { useAuth } from "@/features/auth/AuthContext";
@@ -149,6 +151,9 @@ export function AuthPage({ mode }: { mode: AuthRouteMode }) {
   const pollTimerRef = useRef<number | null>(null);
   const handledOAuthResultRef = useRef(false);
 
+  const hub = tenant.hub;
+  const activeZoneCount = useMemo(() => getActiveHubZones(tenant).length, [tenant]);
+
   const passwordChecks = useMemo(
     () => ({
       minLength: password.length >= 8,
@@ -233,7 +238,14 @@ export function AuthPage({ mode }: { mode: AuthRouteMode }) {
           message: `Welcome back, ${session.fullName}.`,
           tone: "success",
         });
-        navigate(redirectTarget, { replace: true });
+        navigate(
+          redirectState
+            ? redirectTarget
+            : isStaffRole((session as { role?: UserRole }).role)
+              ? "/admin"
+              : redirectTarget,
+          { replace: true }
+        );
         return true;
       } catch {
         return false;
@@ -477,7 +489,14 @@ export function AuthPage({ mode }: { mode: AuthRouteMode }) {
             : `Welcome back, ${session.fullName}.`,
         tone: "success",
       });
-      navigate(redirectTarget, { replace: true });
+      navigate(
+        redirectState
+          ? redirectTarget
+          : isStaffRole((session as { role?: UserRole }).role)
+            ? "/admin"
+            : redirectTarget,
+        { replace: true }
+      );
     } catch (err) {
       if (err instanceof ApiProblemError) {
         setFieldErrors(err.fieldErrors);
@@ -501,10 +520,10 @@ export function AuthPage({ mode }: { mode: AuthRouteMode }) {
 
   const subtitle =
     mode === "login"
-      ? "Access saved parcels, price-drop alerts, and same-day Dhaka delivery."
+      ? `Access saved ${hub.city} zones, live dispatch updates, and Circle rewards from ${hub.name}.`
       : mode === "register"
-        ? "Join in seconds for zone-matched checkout, VIP rewards, and quick reorder."
-        : "Enter the email associated with your ZipGrip account for recovery instructions.";
+        ? `Join in seconds for special-zone delivery across ${hub.regionLabel}, same-day cutoffs, and quick reorder.`
+        : "Enter the email associated with your ZipGrip account for secure recovery instructions.";
 
   return (
     <div
@@ -523,7 +542,8 @@ export function AuthPage({ mode }: { mode: AuthRouteMode }) {
           </Link>
           <span className="hidden items-center gap-1.5 font-sans text-xs text-muted sm:inline-flex">
             <MapPin className="h-3.5 w-3.5 text-navy" strokeWidth={1.75} aria-hidden="true" />
-            {tenant.regionLabel} · Same-day zone delivery
+            {hub.name} · {activeZoneCount} special {activeZoneCount === 1 ? "zone" : "zones"} · Cutoff{" "}
+            {hub.sameDayCutoff}
           </span>
         </div>
 

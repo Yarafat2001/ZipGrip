@@ -1,0 +1,29 @@
+{
+  "version": 1,
+  "skills": {
+    "accessibility-design-checker": {
+      "source": "aicodedecode/awesome-muse-skills",
+      "sourceType": "github",
+      "skillPath": "skills/accessibility-design-checker/SKILL.md",
+      "computedHash": "6326084786956a563a9ddde522af2737350681cf42ee0e5e7800873926a7f8b2"
+    },
+    "scheduled-approval-gate": {
+      "source": "aicodedecode/awesome-muse-skills",
+      "sourceType": "github",
+      "skillPath": "skills/scheduled-approval-gate/SKILL.md",
+      "computedHash": "924fabdf9de1d85a407353fd730182efe964ee265d9e38d70833b3377e485523"
+    },
+    "skill-catalog-health-check": {
+      "source": "aicodedecode/awesome-muse-skills",
+      "sourceType": "github",
+      "skillPath": "skills/skill-catalog-health-check/SKILL.md",
+      "computedHash": "26d3cc3b8482c6fcb1d2a4c0e18c3263f3af3e9140c85d71e441c55cae319c2a"
+    },
+    "skill-first-router": {
+      "source": "aicodedecode/awesome-muse-skills",
+      "sourceType": "github",
+      "skillPath": "skills/skill-first-router/SKILL.md",
+      "computedHash": "8f6398edf2d28dbabfe1ff3dc01b2063556364ec9ea8357cde0301c1b12de046"
+    }
+  }
+}

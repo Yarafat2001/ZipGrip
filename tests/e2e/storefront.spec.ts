@@ -363,10 +363,12 @@ test("Checkout validates, applies promo + gift wrap, charges server pricing, and
     page.getByRole("heading", { level: 1, name: "Delivery, gifting, and payment" })
   ).toBeVisible();
 
-  // Summary is computed from live product prices + tenant delivery fees.
+  // Summary is computed from live product prices + the selected hub special zone.
   await expect(page.getByTestId("summary-subtotal")).toHaveText("৳850");
   await expect(page.getByTestId("summary-delivery")).toHaveText("৳80");
   await expect(page.getByTestId("summary-total")).toHaveText("৳930");
+  await expect(page.getByTestId("checkout-hub-summary")).toContainText("Dhaka Central Hub");
+  await expect(page.locator("#checkout-district")).toHaveValue("Dhaka");
 
   // Only Cash on Delivery is live; online methods are visibly disabled.
   await expect(page.getByRole("radio", { name: "Cash on Delivery" })).toBeChecked();
@@ -400,7 +402,7 @@ test("Checkout validates, applies promo + gift wrap, charges server pricing, and
   await page.locator("#checkout-email").fill("amina@zipgrip.com");
   await page.locator("#checkout-address").fill("House 12, Road 5, Dhanmondi");
   await page.locator("#checkout-area").fill("Dhanmondi");
-  await page.locator("#checkout-district").selectOption("Dhaka");
+  await expect(page.locator("#checkout-district")).toHaveValue("Dhaka");
 
   // Promo codes are validated by the server; invalid codes surface an inline alert.
   await page.getByTestId("promo-input").fill("NOTACODE");
@@ -483,6 +485,8 @@ test("Checkout validates, applies promo + gift wrap, charges server pricing, and
 
   await expect(page.getByTestId("order-success")).toBeVisible();
   await expect(page.getByTestId("order-number")).toHaveText(`Order ${order.orderNumber}`);
+  await expect(page.getByTestId("confirm-hub-zone")).toContainText("Dhaka Central Hub");
+  await expect(page.getByTestId("confirm-zone")).toContainText("Dhanmondi · Mohammadpur");
   await expect(page.getByTestId("confirm-subtotal")).toHaveText("৳850");
   await expect(page.getByTestId("confirm-delivery")).toHaveText("৳80");
   await expect(page.getByTestId("confirm-gift-fee")).toHaveText("৳180");
@@ -525,7 +529,16 @@ test("Auth validates, logs in, refreshes after reload, signs out, and registers"
   await expect(
     page.getByRole("heading", { level: 1, name: "Sign in to ZipGrip" })
   ).toBeVisible();
-  await expect(page.getByTestId("auth-dhaka-zones-preview")).toBeVisible();
+  // Left showcase is driven by tenant.hub: Dhaka Central Hub + its special zones.
+  await expect(page.getByTestId("auth-hub-showcase")).toBeVisible();
+  await expect(page.getByTestId("auth-hub-showcase")).toContainText("Dhaka Central Hub");
+  await expect(page.getByTestId("auth-hub-showcase")).toContainText("Same-day cutoff");
+  await expect(page.getByTestId("auth-hub-zone-dhaka-gulshan-banani")).toContainText("Gulshan");
+  await expect(page.getByTestId("auth-hub-zone-dhaka-gulshan-banani")).toContainText("৳80");
+  await expect(page.getByTestId("auth-hub-zone-dhaka-uttara")).toContainText("Uttara");
+  await expect(page.getByTestId("auth-hub-zone-dhaka-uttara")).toContainText("৳100");
+  await expect(page.getByTestId("auth-hub-showcase")).not.toContainText("Signature Satin Parcel");
+  await expect(page.getByTestId("auth-hub-showcase")).not.toContainText("Same-Day Metro Concierge");
   await expect(page.getByTestId("auth-page-login")).toContainText("ZipGrip Dhaka");
   await expect(page.getByTestId("auth-page-login")).not.toContainText("Chattogram");
 

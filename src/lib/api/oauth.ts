@@ -1,4 +1,5 @@
 import { ApiProblemError, type ProblemDetails } from "./problemDetails";
+import type { UserRole } from "./admin";
 
 export type OAuthProviderId = "google" | "facebook" | "github";
 
@@ -27,7 +28,7 @@ export interface OAuthProblemDetails extends ProblemDetails {
 }
 
 export interface TestAccountCredential {
-  role: "customer" | "support" | "manager" | "admin";
+  role: UserRole;
   roleLabel: string;
   fullName: string;
   email: string;

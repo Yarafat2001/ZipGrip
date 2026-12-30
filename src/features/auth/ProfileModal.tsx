@@ -110,63 +110,35 @@ export function ProfileModal() {
           </div>
 
           {staff ? (
-            <>
-              <div className="mt-4 grid grid-cols-2 gap-2">
-                <Button
-                  asChild
-                  variant="primary"
-                  size="sm"
-                  className="h-9.5 w-full"
-                  data-testid="profile-open-admin-btn"
-                  onClick={() => setProfileModalOpen(false)}
-                >
-                  <Link to="/admin">
-                    <ShieldCheck className="h-3.5 w-3.5" strokeWidth={1.85} aria-hidden="true" />
-                    Operations Hub
-                  </Link>
-                </Button>
-
-                <Button
-                  asChild
-                  variant="secondary"
-                  size="sm"
-                  className="h-9.5 w-full"
-                  data-testid="profile-open-dashboard-btn"
-                  onClick={() => setProfileModalOpen(false)}
-                >
-                  <Link to="/account">
-                    <LayoutDashboard className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
-                    Staff workspace
-                  </Link>
-                </Button>
-              </div>
-
-              <div className="mt-3 flex items-center gap-4 text-xs font-medium text-secondary">
-                <button
-                  type="button"
-                  data-testid="profile-track-orders-btn"
-                  onClick={() => {
-                    setProfileModalOpen(false);
-                    openTracker();
-                  }}
-                  className="inline-flex items-center gap-1.5 transition-colors hover:text-navy"
-                >
-                  <Truck className="h-3.5 w-3.5 text-navy" strokeWidth={1.75} aria-hidden="true" />
-                  Order lookup
-                </button>
-                <span aria-hidden="true" className="text-line-strong">
-                  ·
-                </span>
-                <Link
-                  to="/shop"
-                  onClick={() => setProfileModalOpen(false)}
-                  className="inline-flex items-center gap-1.5 transition-colors hover:text-navy"
-                >
-                  <ShoppingBag className="h-3.5 w-3.5 text-navy" strokeWidth={1.75} aria-hidden="true" />
-                  Live storefront
+            <div className="mt-4 flex flex-wrap items-center gap-2">
+              <Button
+                asChild
+                variant="primary"
+                size="sm"
+                className="h-9.5 flex-1"
+                data-testid="profile-open-admin-btn"
+                onClick={() => setProfileModalOpen(false)}
+              >
+                <Link to="/admin">
+                  <ShieldCheck className="h-3.5 w-3.5" strokeWidth={1.85} aria-hidden="true" />
+                  Open Operations Hub
                 </Link>
-              </div>
-            </>
+              </Button>
+
+              <Button
+                asChild
+                variant="outline"
+                size="sm"
+                className="h-9.5"
+                data-testid="profile-open-dashboard-btn"
+                onClick={() => setProfileModalOpen(false)}
+              >
+                <Link to="/shop">
+                  <ShoppingBag className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
+                  Storefront
+                </Link>
+              </Button>
+            </div>
           ) : (
             <>
               <div className="mt-4 grid grid-cols-2 gap-2">

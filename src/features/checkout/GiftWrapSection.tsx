@@ -53,7 +53,7 @@ export function GiftWrapSection({
         </h2>
       </div>
       <p className="mt-3 text-sm leading-relaxed text-secondary">
-        Dress your parcel for someone special — include a personalized cotton message card and
+        Finish your gift for someone special — include a personalized cotton message card and
         hide pricing on the packing slip.
       </p>
 

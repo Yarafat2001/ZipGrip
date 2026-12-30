@@ -23,7 +23,19 @@ type SessionWithRole = AuthSessionDto & {
   capabilityOverrides?: Permission[];
 };
 
-const VALID_ROLES = new Set<UserRole>(["customer", "support", "manager", "admin"]);
+const VALID_ROLES = new Set<UserRole>([
+  "customer",
+  "commercial_sourcing",
+  "bd_marketing",
+  "marketing",
+  "customer_service",
+  "order_management",
+  "operations_inventory",
+  "logistics",
+  "logistics_finance",
+  "finance",
+  "owner",
+]);
 
 function normalizeRole(value: unknown): UserRole {
   return typeof value === "string" && VALID_ROLES.has(value as UserRole)

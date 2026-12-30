@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { Suspense, lazy, useEffect } from "react";
 import { BrowserRouter, Route, Routes, useLocation } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { ErrorBoundary } from "@/components/ErrorBoundary";
@@ -25,8 +25,12 @@ import { HomePage } from "@/pages/HomePage";
 import { CatalogPage } from "@/features/catalog/CatalogPage";
 import { ProductDetailPage } from "@/features/catalog/ProductDetailPage";
 import { CheckoutPage } from "@/features/checkout/CheckoutPage";
-import { AccountDashboardPage } from "@/pages/AccountDashboardPage";
-import { AdminPortalPage } from "@/pages/AdminPortalPage";
+const AccountDashboardPage = lazy(() =>
+  import("@/pages/AccountDashboardPage").then((m) => ({ default: m.AccountDashboardPage }))
+);
+const AdminPortalPage = lazy(() =>
+  import("@/pages/AdminPortalPage").then((m) => ({ default: m.AdminPortalPage }))
+);
 import { ApiProblemError } from "@/lib/api/problemDetails";
 
 const queryClient = new QueryClient({
@@ -53,6 +57,63 @@ function ScrollToTop() {
   return null;
 }
 
+function AppShell() {
+  const { pathname } = useLocation();
+  const isOpsRoute = pathname.startsWith("/admin");
+
+  return (
+    <>
+      <ScrollToTop />
+      <a
+        href="#main-content"
+        className="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-[100] focus:inline-flex focus:min-h-11 focus:items-center focus:rounded-lg focus:bg-navy focus:px-4 focus:py-2.5 focus:text-sm focus:font-medium focus:text-[#f6f4ee] focus:outline-2 focus:outline-offset-2 focus:outline-gold"
+      >
+        Skip to main content
+      </a>
+      <div className="flex min-h-screen flex-col overflow-x-clip">
+        {!isOpsRoute && <Header />}
+        <main id="main-content" tabIndex={-1} className="flex-1 focus:outline-none">
+          <Suspense
+            fallback={
+              <div className="mx-auto max-w-md px-4 py-20 text-center font-sans text-xs text-secondary">
+                Loading workspace...
+              </div>
+            }
+          >
+            <Routes>
+              <Route path="/" element={<HomePage />} />
+              <Route path="/shop" element={<CatalogPage />} />
+              <Route path="/shop/:categoryId" element={<CatalogPage />} />
+              <Route path="/product/:productId" element={<ProductDetailPage />} />
+              <Route path="/wishlist" element={<WishlistPage />} />
+              <Route path="/checkout" element={<CheckoutPage />} />
+              <Route path="/login" element={<AuthPage mode="login" />} />
+              <Route path="/register" element={<AuthPage mode="register" />} />
+              <Route path="/forgot-password" element={<AuthPage mode="forgot-password" />} />
+              <Route path="/account" element={<AccountDashboardPage />} />
+              <Route path="/admin" element={<AdminPortalPage />} />
+              <Route path="*" element={<HomePage />} />
+            </Routes>
+          </Suspense>
+        </main>
+        {!isOpsRoute && <Footer />}
+      </div>
+      {!isOpsRoute && (
+        <>
+          <CartDrawer />
+          <WishlistDrawer />
+          <ProductCompareTray />
+          <ProductCompareModal />
+          <OrderTrackingModal />
+          <ConciergeChatWidget />
+        </>
+      )}
+      <ProfileModal />
+      <NotificationToastViewport />
+    </>
+  );
+}
+
 export function App() {
   return (
     <ErrorBoundary>
@@ -66,41 +127,7 @@ export function App() {
                     <CompareProvider>
                       <OrderTrackingProvider>
                         <BrowserRouter>
-                          <ScrollToTop />
-                          <a
-                            href="#main-content"
-                            className="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-[100] focus:inline-flex focus:min-h-11 focus:items-center focus:rounded-lg focus:bg-navy focus:px-4 focus:py-2.5 focus:text-sm focus:font-medium focus:text-[#f6f4ee] focus:outline-2 focus:outline-offset-2 focus:outline-gold"
-                          >
-                            Skip to main content
-                          </a>
-                          <div className="flex min-h-screen flex-col overflow-x-clip">
-                            <Header />
-                            <main id="main-content" tabIndex={-1} className="flex-1 focus:outline-none">
-                              <Routes>
-                                <Route path="/" element={<HomePage />} />
-                                <Route path="/shop" element={<CatalogPage />} />
-                                <Route path="/shop/:categoryId" element={<CatalogPage />} />
-                                <Route path="/product/:productId" element={<ProductDetailPage />} />
-                                <Route path="/wishlist" element={<WishlistPage />} />
-                                <Route path="/checkout" element={<CheckoutPage />} />
-                                <Route path="/login" element={<AuthPage mode="login" />} />
-                                <Route path="/register" element={<AuthPage mode="register" />} />
-                                <Route path="/forgot-password" element={<AuthPage mode="forgot-password" />} />
-                                <Route path="/account" element={<AccountDashboardPage />} />
-                                <Route path="/admin" element={<AdminPortalPage />} />
-                                <Route path="*" element={<HomePage />} />
-                              </Routes>
-                            </main>
-                            <Footer />
-                          </div>
-                          <CartDrawer />
-                          <WishlistDrawer />
-                          <ProductCompareTray />
-                          <ProductCompareModal />
-                          <ProfileModal />
-                          <OrderTrackingModal />
-                          <ConciergeChatWidget />
-                          <NotificationToastViewport />
+                          <AppShell />
                         </BrowserRouter>
                       </OrderTrackingProvider>
                     </CompareProvider>

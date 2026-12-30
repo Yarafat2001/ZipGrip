@@ -12,7 +12,7 @@ import {
 } from "lucide-react";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
-import { CATEGORIES, getMinActiveZoneFee } from "@/lib/api/catalogMeta";
+import { CATEGORIES, getActiveHubZones, getMinActiveZoneFee } from "@/lib/api/catalogMeta";
 import { formatMoney } from "@/lib/utils";
 import { resolveProductImageUrl } from "@/lib/mediaAssets";
 import { useTenant } from "@/features/tenant/TenantContext";
@@ -62,6 +62,7 @@ export function CartDrawer() {
 
   const discountAmount = appliedCoupon?.discountAmount ?? 0;
   const deliveryFee = getMinActiveZoneFee(tenant);
+  const activeZoneCount = getActiveHubZones(tenant).length;
   const estimatedTotal = Math.max(0, subtotal + deliveryFee - discountAmount);
   const itemLabel = totalCount === 1 ? "item" : "items";
 
@@ -89,7 +90,7 @@ export function CartDrawer() {
                 </span>
               </div>
               <DialogDescription className="mt-0.5 truncate font-sans text-[12.5px] text-secondary">
-                {tenant.name} · {tenant.regionLabel}
+                {tenant.name} · {tenant.hub.name}
               </DialogDescription>
             </div>
           </div>
@@ -99,7 +100,7 @@ export function CartDrawer() {
               <div className="flex min-w-0 items-center gap-1.5 font-sans text-[12px] text-secondary">
                 <Truck className="h-3.5 w-3.5 shrink-0 text-gold-text" strokeWidth={1.8} aria-hidden="true" />
                 <span className="truncate">
-                  {tenant.regionLabel} zones from{" "}
+                  {tenant.hub.name} · {activeZoneCount} {activeZoneCount === 1 ? "zone" : "zones"} from{" "}
                   <span className="tabular font-semibold text-navy-deep">
                     {formatMoney(deliveryFee, tenant.currencySymbol)}
                   </span>
@@ -338,7 +339,7 @@ export function CartDrawer() {
                 </dd>
               </div>
               <div className="flex items-center justify-between">
-                <dt className="text-secondary">Standard delivery</dt>
+                <dt className="text-secondary">Zone delivery</dt>
                 <dd className="tabular font-medium text-secondary">
                   {appliedCoupon?.deliveryWaived ? (
                     <span className="font-semibold text-emerald-700">Free</span>

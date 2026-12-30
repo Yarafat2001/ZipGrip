@@ -46,6 +46,7 @@ export interface CatalogFilterState {
   customMin: string;
   customMax: string;
   sort: CatalogSortId;
+  inStockOnly: boolean;
 }
 
 export const ARTISAN_MATERIALS: ReadonlyArray<ArtisanMaterialMeta> = [
@@ -195,6 +196,7 @@ export const DEFAULT_FILTER_STATE: CatalogFilterState = {
   customMin: "",
   customMax: "",
   sort: "featured",
+  inStockOnly: false,
 };
 
 export function parseFilterStateFromParams(params: URLSearchParams): CatalogFilterState {
@@ -212,6 +214,7 @@ export function parseFilterStateFromParams(params: URLSearchParams): CatalogFilt
   const rawMax = (params.get("max") ?? "").replace(/[^\d]/g, "").slice(0, 6);
   const rawSort = params.get("sort") ?? "featured";
   const sort: CatalogSortId = isCatalogSortId(rawSort) ? rawSort : "featured";
+  const inStockOnly = params.get("stock") === "1";
 
   return {
     materials: [...new Set(materials)],
@@ -220,11 +223,12 @@ export function parseFilterStateFromParams(params: URLSearchParams): CatalogFilt
     customMin: rawMin,
     customMax: rawMax,
     sort,
+    inStockOnly,
   };
 }
 
 export function countActiveFilters(state: CatalogFilterState): number {
-  let count = state.materials.length + state.finishes.length;
+  let count = state.materials.length + state.finishes.length + (state.inStockOnly ? 1 : 0);
   if (state.pricePreset !== "all") count += 1;
   else if (state.customMin !== "" || state.customMax !== "") count += 1;
   return count;
@@ -244,6 +248,9 @@ export function applyCatalogFilters(
     parsedMax !== null && Number.isFinite(parsedMax) ? parsedMax : (preset?.max ?? null);
 
   const filtered = products.filter((product) => {
+    if (state.inStockOnly && !product.inStock) {
+      return false;
+    }
     const craft = getProductCraftMeta(product.slug);
     if (state.materials.length > 0 && !state.materials.includes(craft.material)) {
       return false;

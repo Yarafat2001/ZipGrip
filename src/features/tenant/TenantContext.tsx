@@ -33,17 +33,8 @@ const TenantContext = createContext<TenantContextValue | null>(null);
 function readInitialTenantId(): string {
   try {
     const saved = localStorage.getItem(TENANT_STORAGE_KEY);
-    // In Dhaka-only special-zone mode (multi_hub_enabled = false), always boot on Dhaka
-    // so stale multi-city selections from earlier builds never leak into the UI.
-    const defaultMultiHub = Boolean(
-      TENANT_BOOTSTRAP[DEFAULT_TENANT_ID]?.features.multi_hub_enabled
-    );
-    if (!defaultMultiHub) {
-      if (saved && saved !== DEFAULT_TENANT_ID) {
-        localStorage.setItem(TENANT_STORAGE_KEY, DEFAULT_TENANT_ID);
-      }
-      return DEFAULT_TENANT_ID;
-    }
+    // Only accept bootstrap-known tenant ids. Unknown/stale ids are dropped immediately;
+    // live tenant metadata (and the multi-hub flag) is re-validated once /tenants resolves.
     if (saved && saved in TENANT_BOOTSTRAP) return saved;
     if (saved) localStorage.removeItem(TENANT_STORAGE_KEY);
   } catch {

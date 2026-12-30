@@ -16,7 +16,6 @@ import { after, before, describe, it } from "node:test";
 const ROOT = path.resolve(import.meta.dirname, "..", "..");
 const SERVER_ENTRY = path.join(ROOT, "server.ts");
 const JWT_KEY = "zipgrip-test-jwt-signing-key-0123456789abcdef";
-const BOOTSTRAP_TOKEN = "test-bootstrap-token-0123456789";
 
 const ENV_KEYS_TO_CLEAR = [
   "PORT",
@@ -228,6 +227,43 @@ function b64url(value: string): string {
   return Buffer.from(value, "utf-8").toString("base64url");
 }
 
+const TEST_SSO_SECRET = "zipgrip-test-ninecube-sso-secret-0123456789";
+
+async function mintNinecubeSsoSession(
+  baseUrl: string,
+  secret = TEST_SSO_SECRET,
+  email = "owner.sso@zipgrip.test"
+): Promise<{ userId: string; role: string; email: string; accessToken: string }> {
+  const nowSec = Math.floor(Date.now() / 1000);
+  const header = Buffer.from(JSON.stringify({ alg: "HS256", typ: "JWT" }), "utf8").toString("base64url");
+  const body = Buffer.from(
+    JSON.stringify({
+      iss: "ninecube-hq",
+      tenantId: "ten_dhaka_thread",
+      email,
+      name: "NineCube Owner",
+      role: "Owner",
+      jti: crypto.randomUUID(),
+      iat: nowSec,
+      exp: nowSec + 60,
+    }),
+    "utf8"
+  ).toString("base64url");
+  const sig = crypto.createHmac("sha256", secret).update(`${header}.${body}`).digest("base64url");
+  const ssoRes = await fetch(`${baseUrl}/auth/ninecube-sso?token=${encodeURIComponent(`${header}.${body}.${sig}`)}`, {
+    redirect: "manual",
+  });
+  assert.equal(ssoRes.status, 302);
+  const setCookie = ssoRes.headers.get("set-cookie") ?? "";
+  const pair = setCookie.split(";")[0] ?? "";
+  const refreshRes = await fetch(`${baseUrl}/api/v1/auth/refresh`, {
+    method: "POST",
+    headers: { cookie: pair, "X-Tenant-Id": "zipgrip-dhaka" },
+  });
+  assert.equal(refreshRes.status, 200);
+  return (await refreshRes.json()) as { userId: string; role: string; email: string; accessToken: string };
+}
+
 // ---------------------------------------------------------------------------
 // Main production-mode suite
 // ---------------------------------------------------------------------------
@@ -239,7 +275,7 @@ describe("ZipGrip server — production mode", () => {
   const baseEnv = () => ({
     JWT_SIGNING_KEY: JWT_KEY,
     DEMO_USER_PASSWORD: "StrongPass123!",
-    ADMIN_BOOTSTRAP_TOKEN: BOOTSTRAP_TOKEN,
+    NINECUBE_SIGNING_SECRET: TEST_SSO_SECRET,
     DATA_FILE: dataFile,
   });
 
@@ -550,7 +586,6 @@ describe("ZipGrip server — production mode", () => {
   let product9Before: { price: number; inStock: boolean; tag: string } = { price: 0, inStock: true, tag: "" };
   let seededRestockAlertProductId = 0;
   let adminToken = "";
-  let adminId = "";
   const guestCartId = "test-guest-cart-0000000001";
 
   it("journey: guest cart CRUD, merge and order lifecycle", async () => {
@@ -1044,53 +1079,37 @@ describe("ZipGrip server — production mode", () => {
     assert.equal(r.status, 400);
   });
 
-  it("admin: bootstrap requires the configured token and cannot be replayed", async () => {
+  it("admin: standalone bootstrap is disabled (403) and NineCube SSO grants operational session", async () => {
     let r = await api("/api/v1/admin/bootstrap-status");
     assert.equal(r.status, 200);
     assert.equal(r.data.adminConfigured, false);
     assert.equal(r.data.envOverride, false);
-    assert.equal(r.data.bootstrapAllowed, true);
-    assert.equal(r.data.bootstrapTokenRequired, true);
+    assert.equal(r.data.bootstrapAllowed, false);
+    assert.equal(r.data.bootstrapTokenRequired, false);
     assert.deepEqual(
       r.data.roles.map((role: { id: string }) => role.id),
-      ["customer", "support", "manager", "admin"]
+      [
+        "customer",
+        "commercial_sourcing",
+        "bd_marketing",
+        "marketing",
+        "customer_service",
+        "order_management",
+        "operations_inventory",
+        "logistics",
+        "logistics_finance",
+        "finance",
+        "owner",
+      ]
     );
 
     const payload = { fullName: "Store Owner", email: "owner@zipgrip.test", password: "OwnerPass123" };
     r = await api("/api/v1/admin/bootstrap", { method: "POST", body: payload });
-    assert.equal(r.status, 403, "missing setup token must be rejected");
-    r = await api("/api/v1/admin/bootstrap", {
-      method: "POST",
-      body: { ...payload, bootstrapToken: "wrong-token-000000000000" },
-    });
-    assert.equal(r.status, 403, "incorrect setup token must be rejected");
-    r = await api("/api/v1/admin/bootstrap", {
-      method: "POST",
-      body: { ...payload, bootstrapToken: BOOTSTRAP_TOKEN, password: "short" },
-    });
-    assert.equal(r.status, 400, "validation errors must not be bypassed by a valid token");
-    r = await api("/api/v1/admin/bootstrap-status");
-    assert.equal(r.data.adminConfigured, false);
+    assert.equal(r.status, 403, "standalone admin bootstrap must be disabled");
 
-    r = await api("/api/v1/admin/bootstrap", {
-      method: "POST",
-      body: { ...payload, bootstrapToken: BOOTSTRAP_TOKEN },
-    });
-    assert.equal(r.status, 201);
-    assert.equal(r.data.role, "admin");
-    adminToken = r.data.accessToken;
-    adminId = r.data.userId;
-    assert.ok(r.data.permissions.includes("users:update_role"));
-
-    r = await api("/api/v1/admin/bootstrap", {
-      method: "POST",
-      body: { ...payload, bootstrapToken: BOOTSTRAP_TOKEN },
-    });
-    assert.equal(r.status, 409);
-
-    r = await api("/api/v1/admin/bootstrap-status");
-    assert.equal(r.data.adminConfigured, true);
-    assert.equal(r.data.bootstrapAllowed, false);
+    const ssoSession = await mintNinecubeSsoSession(server.baseUrl, TEST_SSO_SECRET, "owner@zipgrip.test");
+    assert.equal(ssoSession.role, "owner");
+    adminToken = ssoSession.accessToken;
   });
 
   it("admin: RBAC is enforced on every protected endpoint", async () => {
@@ -1116,13 +1135,13 @@ describe("ZipGrip server — production mode", () => {
     });
     assert.equal(r.status, 403);
 
-    // Administrator overview exposes metrics and role counts.
+    // Operational overview exposes metrics; user governance lives in NineCube (403 in ZipGrip).
     r = await api("/api/v1/admin/overview", { token: adminToken });
     assert.equal(r.status, 200);
     assert.equal(r.data.tenantId, "zipgrip-dhaka");
     assert.equal(typeof r.data.totalOrders, "number");
     assert.equal(typeof r.data.totalRevenue, "number");
-    assert.equal(r.data.roleCounts.admin, 1);
+    assert.equal(r.data.userCount, null);
 
     r = await api("/api/v1/admin/orders", { token: adminToken });
     assert.equal(r.status, 200);
@@ -1130,9 +1149,7 @@ describe("ZipGrip server — production mode", () => {
     assert.ok(r.data.orders.some((o: { orderNumber: string }) => o.orderNumber === shopperOrderNumber));
 
     r = await api("/api/v1/admin/users", { token: adminToken });
-    assert.equal(r.status, 200);
-    assert.ok(r.data.users.some((u: { userId: string }) => u.userId === shopperId));
-    assert.ok(r.data.users.every((u: { passwordHash?: string }) => u.passwordHash === undefined));
+    assert.equal(r.status, 403, "user/role governance belongs in NineCube Merchant Panel");
   });
 
   it("admin: product patches validate atomically and update price/tag/availability", async () => {
@@ -1243,110 +1260,38 @@ describe("ZipGrip server — production mode", () => {
     assert.ok(r.data.orders.every((o: { status: string }) => o.status === "Out for delivery"));
   });
 
-  it("admin: role changes follow the permission matrix and protect the last admin", async () => {
-    // Invalid inputs.
+  it("admin: role governance and user mutations are blocked (403) inside ZipGrip", async () => {
     let r = await api(`/api/v1/admin/users/${shopperId}/role`, {
       method: "PATCH",
-      token: adminToken,
-      body: { role: "superuser" },
-    });
-    assert.equal(r.status, 400);
-    r = await api("/api/v1/admin/users/usr_does_not_exist/role", {
-      method: "PATCH",
-      token: adminToken,
-      body: { role: "support" },
-    });
-    assert.equal(r.status, 404);
-
-    // Promote shopper → support.
-    r = await api(`/api/v1/admin/users/${shopperId}/role`, {
-      method: "PATCH",
-      token: adminToken,
-      body: { role: "support" },
-    });
-    assert.equal(r.status, 200);
-    assert.equal(r.data.role, "support");
-
-    r = await api("/api/v1/auth/me", { token: shopperToken });
-    assert.equal(r.data.role, "support");
-
-    // Support: can read orders/overview, cannot touch catalog or users.
-    r = await api("/api/v1/admin/orders", { token: shopperToken });
-    assert.equal(r.status, 200);
-    r = await api("/api/v1/admin/overview", { token: shopperToken });
-    assert.equal(r.status, 200);
-    r = await api("/api/v1/admin/users", { token: shopperToken });
-    assert.equal(r.status, 403);
-    r = await api("/api/v1/admin/products/12", {
-      method: "PATCH",
       token: shopperToken,
-      body: { price: 100 },
+      body: { role: "order_management" },
     });
     assert.equal(r.status, 403);
-    r = await api(`/api/v1/admin/users/${shopperId}/role`, {
-      method: "PATCH",
-      token: shopperToken,
-      body: { role: "admin" },
-    });
-    assert.equal(r.status, 403, "support staff cannot escalate roles");
 
-    // Promote shopper → manager.
     r = await api(`/api/v1/admin/users/${shopperId}/role`, {
       method: "PATCH",
       token: adminToken,
-      body: { role: "manager" },
+      body: { role: "order_management" },
     });
-    assert.equal(r.status, 200);
-    assert.equal(r.data.role, "manager");
+    assert.equal(r.status, 403, "role governance belongs in NineCube Merchant Panel");
 
-    // Manager: can edit catalog and analytics, cannot manage users.
-    r = await api("/api/v1/admin/overview", { token: shopperToken });
-    assert.equal(r.status, 200);
-    assert.equal(typeof r.data.totalRevenue, "number");
-    assert.equal(r.data.userCount, null, "managers lack users:read");
-    r = await api("/api/v1/admin/users", { token: shopperToken });
-    assert.equal(r.status, 403);
-    r = await api(`/api/v1/admin/users/${shopperId}/role`, {
-      method: "PATCH",
-      token: shopperToken,
-      body: { role: "admin" },
-    });
-    assert.equal(r.status, 403);
-
-    // Restocking via manager clears waiting restock alerts.
+    // Restocking via operational SSO session clears waiting restock alerts.
     r = await api(`/api/v1/admin/products/${seededRestockAlertProductId}`, {
       method: "PATCH",
-      token: shopperToken,
+      token: adminToken,
       body: { inStock: true },
     });
     assert.equal(r.status, 200);
     assert.equal(r.data.notifiedCount, 2, "email + SMS restock alerts should be notified");
     r = await api(`/api/v1/admin/products/${seededRestockAlertProductId}`, {
       method: "PATCH",
-      token: shopperToken,
+      token: adminToken,
       body: { inStock: false },
     });
     assert.equal(r.data.notifiedCount, 0, "alerts are cleared once notified");
 
-    // Back to customer for cleanliness.
-    r = await api(`/api/v1/admin/users/${shopperId}/role`, {
-      method: "PATCH",
-      token: adminToken,
-      body: { role: "customer" },
-    });
-    assert.equal(r.status, 200);
-
-    // The last administrator cannot be demoted.
-    r = await api(`/api/v1/admin/users/${adminId}/role`, {
-      method: "PATCH",
-      token: adminToken,
-      body: { role: "manager" },
-    });
-    assert.equal(r.status, 409);
-    assert.match(r.data.title, /last administrator/i);
-
     r = await api("/api/v1/auth/me", { token: adminToken });
-    assert.equal(r.data.role, "admin");
+    assert.equal(r.data.role, "owner");
   });
 
   it("persists state to DATA_FILE, skips demo seed overwrite, and restores it after restart", async () => {
@@ -1402,9 +1347,9 @@ describe("ZipGrip server — production mode", () => {
     assert.equal(r.status, 200);
     assert.equal(r.data.email, "owner@zipgrip.test");
 
-    // Admin is still configured; bootstrap stays closed even with the token.
+    // Standalone admin bootstrap stays disabled across restarts.
     r = await api("/api/v1/admin/bootstrap-status");
-    assert.equal(r.data.adminConfigured, true);
+    assert.equal(r.data.adminConfigured, false);
     assert.equal(r.data.envOverride, false);
     assert.equal(r.data.bootstrapAllowed, false);
 
@@ -1435,7 +1380,7 @@ describe("ZipGrip server — production mode", () => {
     // Seed data was not duplicated or overwritten.
     r = await api("/api/v1/admin/overview", { token: adminToken });
     assert.equal(r.status, 200);
-    assert.equal(r.data.userCount, beforeTotals.users);
+    assert.equal(r.data.userCount, null);
     assert.equal(r.data.totalOrders, beforeTotals.orders);
     r = await api("/api/v1/orders/ZG-481042");
     assert.equal(r.status, 200, "seeded order should still exist");
@@ -1502,6 +1447,9 @@ describe("ZipGrip server — production mode", () => {
     assert.equal(firstOrder.data.deliveryZoneId, "dhaka-uttara");
     assert.equal(firstOrder.data.deliveryZoneName, "Uttara · Airport");
     assert.equal(firstOrder.data.deliveryFee, 100);
+    assert.equal(firstOrder.data.hubName, "Dhaka Central Hub");
+    assert.equal(firstOrder.data.estimatedWindow, "90–150 minutes (same-day)");
+    assert.equal(firstOrder.data.courierName, "Dhaka Central Hub Dispatch");
 
     // Replaying the exact same Idempotency-Key returns the original order with Idempotency-Replayed header
     const replayedOrder = await api("/api/v1/orders", {
@@ -1535,6 +1483,73 @@ describe("ZipGrip server — production mode", () => {
       body: makeOrderBody([{ productId: 1, quantity: 1 }], { zoneId: "dhaka-unknown-zone" }),
     });
     assert.equal(invalidZone.status, 400);
+
+    // Legacy orders without a zoneId keep working against the tenant inside-metro fee
+    // and still report the fulfilling hub + fallback ETA window.
+    const legacyOrder = await api("/api/v1/orders", {
+      method: "POST",
+      body: makeOrderBody([{ productId: 1, quantity: 1 }]),
+    });
+    assert.equal(legacyOrder.status, 201);
+    assert.equal(legacyOrder.data.deliveryZoneId, null);
+    assert.equal(legacyOrder.data.deliveryZoneName, null);
+    assert.equal(legacyOrder.data.deliveryFee, 80);
+    assert.equal(legacyOrder.data.hubName, "Dhaka Central Hub");
+    assert.equal(legacyOrder.data.estimatedWindow, "Same-day within 4–6 hours");
+    assert.equal(legacyOrder.data.courierName, "ZipGrip Atelier Courier");
+
+    // Reviews honor the same Idempotency-Key replay/mismatch contract as orders.
+    const reviewKey = `idem-review-${crypto.randomUUID()}`;
+    const reviewBody = {
+      authorName: "Idempotent Reviewer",
+      rating: 5,
+      title: "Reliable replay",
+      comment: "Posted once with a retry-safe key and replayed cleanly.",
+    };
+    const firstReview = await api("/api/v1/products/2/reviews", {
+      method: "POST",
+      headers: { "Idempotency-Key": reviewKey },
+      body: reviewBody,
+    });
+    assert.equal(firstReview.status, 201);
+    const replayedReview = await api("/api/v1/products/2/reviews", {
+      method: "POST",
+      headers: { "Idempotency-Key": reviewKey },
+      body: reviewBody,
+    });
+    assert.equal(replayedReview.status, 201);
+    assert.equal(replayedReview.headers.get("idempotency-replayed"), "true");
+    assert.equal(replayedReview.data.review.id, firstReview.data.review.id);
+    assert.equal(replayedReview.data.summary.totalCount, firstReview.data.summary.totalCount);
+    const mismatchedReview = await api("/api/v1/products/2/reviews", {
+      method: "POST",
+      headers: { "Idempotency-Key": reviewKey },
+      body: { ...reviewBody, rating: 4 },
+    });
+    assert.equal(mismatchedReview.status, 409);
+
+    // Product catalog ETag is invalidated by an admin product PATCH and restored afterward.
+    const product9Before = await api("/api/v1/products/9");
+    assert.equal(product9Before.status, 200);
+    const patchedProduct = await api("/api/v1/admin/products/9", {
+      method: "PATCH",
+      token: adminToken,
+      body: { price: product9Before.data.price + 1 },
+    });
+    assert.equal(patchedProduct.status, 200);
+    const prodAfterPatch = await api("/api/v1/products", {
+      headers: { "If-None-Match": prodEtag },
+    });
+    assert.equal(prodAfterPatch.status, 200);
+    assert.notEqual(prodAfterPatch.headers.get("etag"), prodEtag);
+    const patchedRow = prodAfterPatch.data.find((p: { id: number }) => p.id === 9);
+    assert.equal(patchedRow.price, product9Before.data.price + 1);
+    const restoredProduct = await api("/api/v1/admin/products/9", {
+      method: "PATCH",
+      token: adminToken,
+      body: { price: product9Before.data.price },
+    });
+    assert.equal(restoredProduct.status, 200);
 
     // Admin can dynamically update a special zone fee & toggle active status, invalidating /api/v1/hub ETag
     const patchedHub = await api("/api/v1/admin/hub/zones/dhaka-uttara", {
@@ -1607,7 +1622,7 @@ describe("ZipGrip server — permanent PostgreSQL persistence and schema audit",
   let pgDir: string;
   const pgEnv = () => ({
     JWT_SIGNING_KEY: JWT_KEY,
-    ADMIN_BOOTSTRAP_TOKEN: BOOTSTRAP_TOKEN,
+    NINECUBE_SIGNING_SECRET: TEST_SSO_SECRET,
     PGDATA_DIR: pgDir,
   });
 
@@ -1633,18 +1648,9 @@ describe("ZipGrip server — permanent PostgreSQL persistence and schema audit",
     assert.equal(r.data.database.status, "ok");
     assert.equal(typeof r.data.database.latencyMs, "number");
 
-    // 2. Bootstrap admin and inspect live PostgreSQL schema & indexes
-    r = await api("/api/v1/admin/bootstrap", {
-      method: "POST",
-      body: {
-        fullName: "PG Owner",
-        email: "pg-owner@zipgrip.test",
-        password: "PgOwnerPass123",
-        bootstrapToken: BOOTSTRAP_TOKEN,
-      },
-    });
-    assert.equal(r.status, 201);
-    const adminToken = r.data.accessToken as string;
+    // 2. Obtain operational SSO session and inspect live PostgreSQL schema & indexes
+    const ssoSession = await mintNinecubeSsoSession(server.baseUrl, TEST_SSO_SECRET, "pg-owner@zipgrip.test");
+    const adminToken = ssoSession.accessToken;
 
     r = await api("/api/v1/admin/database", { token: adminToken });
     assert.equal(r.status, 200);
@@ -1811,28 +1817,24 @@ describe("ZipGrip server — production with environment-seeded administrator", 
     await server.stop();
   });
 
-  it("seeds the admin from ADMIN_EMAIL/ADMIN_PASSWORD and closes bootstrap", async () => {
+  it("does not seed a standalone admin from ADMIN_EMAIL/ADMIN_PASSWORD and keeps bootstrap disabled", async () => {
     let r = await call(server.baseUrl, "/api/v1/admin/bootstrap-status");
     assert.equal(r.status, 200);
-    assert.equal(r.data.adminConfigured, true);
-    assert.equal(r.data.envOverride, true);
+    assert.equal(r.data.adminConfigured, false);
+    assert.equal(r.data.envOverride, false);
     assert.equal(r.data.bootstrapAllowed, false);
 
     r = await call(server.baseUrl, "/api/v1/admin/bootstrap", {
       method: "POST",
       body: { fullName: "Other Owner", email: "other@zipgrip.test", password: "OtherPass123" },
     });
-    assert.equal(r.status, 409);
+    assert.equal(r.status, 403);
 
     r = await call(server.baseUrl, "/api/v1/auth/login", {
       method: "POST",
       body: { email: "env-owner@zipgrip.test", password: "EnvOwnerPass123" },
     });
-    assert.equal(r.status, 200);
-    assert.equal(r.data.role, "admin");
-    r = await call(server.baseUrl, "/api/v1/admin/overview", { token: r.data.accessToken });
-    assert.equal(r.status, 200);
-    assert.equal(r.data.roleCounts.admin, 1);
+    assert.equal(r.status, 401);
   });
 });
 
@@ -1876,7 +1878,7 @@ describe("ZipGrip server — development mode", () => {
 
     const boot = await api("/api/v1/admin/bootstrap-status");
     assert.equal(boot.status, 200);
-    assert.equal(boot.data.bootstrapAllowed, true);
+    assert.equal(boot.data.bootstrapAllowed, false);
     assert.equal(boot.data.bootstrapTokenRequired, false);
 
     const products = await api("/api/v1/products");
@@ -2016,7 +2018,7 @@ describe("ZipGrip server — opt-in role test accounts (ENABLE_TEST_ACCOUNTS)", 
     await Promise.all([enabledServer.stop(), disabledServer.stop()]);
   });
 
-  it("exposes and authenticates all four user roles when ENABLE_TEST_ACCOUNTS=true and hides them otherwise", async () => {
+  it("exposes and authenticates customer + 6 Blueprint v2.0 departmental roles when ENABLE_TEST_ACCOUNTS=true", async () => {
     const offRes = await call(disabledServer.baseUrl, "/api/v1/auth/test-accounts");
     assert.equal(offRes.status, 200);
     assert.equal(offRes.data.enabled, false);
@@ -2025,10 +2027,18 @@ describe("ZipGrip server — opt-in role test accounts (ENABLE_TEST_ACCOUNTS)", 
     const onRes = await call(enabledServer.baseUrl, "/api/v1/auth/test-accounts");
     assert.equal(onRes.status, 200);
     assert.equal(onRes.data.enabled, true);
-    assert.equal(onRes.data.accounts.length, 4);
+    assert.equal(onRes.data.accounts.length, 7);
     assert.deepEqual(
       onRes.data.accounts.map((a: { role: string }) => a.role),
-      ["customer", "support", "manager", "admin"]
+      [
+        "customer",
+        "commercial_sourcing",
+        "bd_marketing",
+        "customer_service",
+        "order_management",
+        "operations_inventory",
+        "logistics",
+      ]
     );
 
     for (const acc of onRes.data.accounts as Array<{
@@ -2043,129 +2053,799 @@ describe("ZipGrip server — opt-in role test accounts (ENABLE_TEST_ACCOUNTS)", 
       assert.equal(login.status, 200, `${acc.role} test login should succeed`);
       assert.equal(login.data.role, acc.role);
       assert.equal(login.data.email, acc.email);
-      if (acc.role === "admin") {
-        assert.ok(login.data.permissions.includes("users:update_role"));
-      } else if (acc.role === "manager") {
-        assert.ok(login.data.permissions.includes("catalog:write"));
-        assert.ok(!login.data.permissions.includes("users:update_role"));
-      } else if (acc.role === "support") {
-        assert.ok(login.data.permissions.includes("orders:update_status"));
-        assert.ok(!login.data.permissions.includes("catalog:write"));
-      } else {
+      assert.ok(!login.data.permissions.includes("users:update_role"), "no ZipGrip role owns NineCube governance");
+      if (acc.role === "customer") {
         assert.deepEqual(login.data.permissions, []);
       }
     }
   });
 
-  it("enforces Team CRUD safety guards, suspended login block, live stock adjustments, and append-only audit logs", async () => {
-    const adminLogin = await call(enabledServer.baseUrl, "/api/v1/auth/login", {
-      method: "POST",
-      body: { email: "admin@zipgrip.com", password: "ZipGripDemo2026!" },
-    });
-    assert.equal(adminLogin.status, 200);
-    const adminToken = adminLogin.data.accessToken as string;
-    const adminId = adminLogin.data.userId as string;
+  it("enforces strict Blueprint v2.0 departmental isolation (403 on other departments & user governance)", async () => {
+    const loginRole = async (email: string) => {
+      const res = await call(enabledServer.baseUrl, "/api/v1/auth/login", {
+        method: "POST",
+        body: { email, password: "ZipGripDemo2026!" },
+      });
+      assert.equal(res.status, 200);
+      return res.data.accessToken as string;
+    };
 
-    const supportLogin = await call(enabledServer.baseUrl, "/api/v1/auth/login", {
-      method: "POST",
-      body: { email: "support@zipgrip.com", password: "ZipGripDemo2026!" },
-    });
-    const supportToken = supportLogin.data.accessToken as string;
+    const commercialToken = await loginRole("commercial@zipgrip.com");
+    const csToken = await loginRole("cs@zipgrip.com");
+    const opsToken = await loginRole("ops@zipgrip.com");
+    const logisticsToken = await loginRole("logistics@zipgrip.com");
 
-    // Support sees support-scoped SLA cards and cannot adjust stock or manage team
-    const supportOverview = await call(enabledServer.baseUrl, "/api/v1/admin/overview", {
-      token: supportToken,
-    });
-    assert.equal(supportOverview.status, 200);
-    assert.equal(supportOverview.data.slaScope, "support");
-    assert.equal(supportOverview.data.slaMetrics.length, 4);
+    // Every ZipGrip departmental role gets 403 on NineCube Owner-only user governance
+    for (const token of [commercialToken, csToken, opsToken, logisticsToken]) {
+      const usersDenied = await call(enabledServer.baseUrl, "/api/v1/admin/users", { token });
+      assert.equal(usersDenied.status, 403);
+    }
 
-    const supportStockDeny = await call(enabledServer.baseUrl, "/api/v1/admin/products/1/stock", {
+    // Commercial/Sourcing can update catalog price, but gets 403 on stock adjustment
+    const catOk = await call(enabledServer.baseUrl, "/api/v1/admin/products/1", {
+      method: "PATCH",
+      token: commercialToken,
+      body: { price: 860 },
+    });
+    assert.equal(catOk.status, 200);
+    const commercialStockDeny = await call(enabledServer.baseUrl, "/api/v1/admin/products/1/stock", {
       method: "POST",
-      token: supportToken,
+      token: commercialToken,
       body: { mode: "delta", quantity: 1, reason: "Restock" },
     });
-    assert.equal(supportStockDeny.status, 403);
+    assert.equal(commercialStockDeny.status, 403);
 
-    // Admin creates a new member with capability override
-    const created = await call(enabledServer.baseUrl, "/api/v1/admin/users", {
+    // Customer Service can view orders, but gets 403 on stock adjustment
+    const csOverview = await call(enabledServer.baseUrl, "/api/v1/admin/overview", { token: csToken });
+    assert.equal(csOverview.status, 200);
+    const csStockDeny = await call(enabledServer.baseUrl, "/api/v1/admin/products/1/stock", {
       method: "POST",
-      token: adminToken,
-      body: {
-        fullName: "Mahmudul Hasan",
-        email: "mahmud.ops@zipgrip.com",
-        role: "support",
-        status: "active",
-        password: "StaffUser2026!",
-        capabilityOverrides: ["inventory.write"],
-      },
+      token: csToken,
+      body: { mode: "delta", quantity: 1, reason: "Restock" },
     });
-    assert.equal(created.status, 201);
-    const newUserId = created.data.userId as string;
-    assert.ok(created.data.permissions.includes("inventory.write"));
+    assert.equal(csStockDeny.status, 403);
 
-    // Safety guard: self-delete & self-suspend blocked with 409
-    const selfDel = await call(enabledServer.baseUrl, `/api/v1/admin/users/${adminId}`, {
-      method: "DELETE",
-      token: adminToken,
-    });
-    assert.equal(selfDel.status, 409);
-
-    const selfSuspend = await call(enabledServer.baseUrl, `/api/v1/admin/users/${adminId}`, {
-      method: "PATCH",
-      token: adminToken,
-      body: { status: "suspended" },
-    });
-    assert.equal(selfSuspend.status, 409);
-
-    // Suspend newly created user -> login rejected with 403
-    const suspended = await call(enabledServer.baseUrl, `/api/v1/admin/users/${newUserId}`, {
-      method: "PATCH",
-      token: adminToken,
-      body: { status: "suspended", reason: "Temporary leave" },
-    });
-    assert.equal(suspended.status, 200);
-    assert.equal(suspended.data.status, "suspended");
-
-    const blockedLogin = await call(enabledServer.baseUrl, "/api/v1/auth/login", {
+    // Operations/Inventory can adjust stock, but gets 403 on catalog price
+    const opsStockOk = await call(enabledServer.baseUrl, "/api/v1/admin/products/1/stock", {
       method: "POST",
-      body: { email: "mahmud.ops@zipgrip.com", password: "StaffUser2026!" },
-    });
-    assert.equal(blockedLogin.status, 403);
-
-    // Live stock adjustment requires valid reason and records audit log
-    const badStock = await call(enabledServer.baseUrl, "/api/v1/admin/products/1/stock", {
-      method: "POST",
-      token: adminToken,
-      body: { mode: "set", quantity: 10, reason: "InvalidReason" },
-    });
-    assert.equal(badStock.status, 400);
-
-    const stockOk = await call(enabledServer.baseUrl, "/api/v1/admin/products/1/stock", {
-      method: "POST",
-      token: adminToken,
+      token: opsToken,
       body: { mode: "set", quantity: 3, lowStockThreshold: 6, reason: "Correction", note: "Cycle count" },
     });
-    assert.equal(stockOk.status, 200);
-    assert.equal(stockOk.data.onHandQty, 3);
-    assert.equal(stockOk.data.stockStatus, "low_stock");
+    assert.equal(opsStockOk.status, 200);
+    assert.equal(opsStockOk.data.onHandQty, 3);
+    assert.equal(opsStockOk.data.stockStatus, "low_stock");
 
-    // Delete newly created user & verify audit trail captured every mutation
-    const deleted = await call(enabledServer.baseUrl, `/api/v1/admin/users/${newUserId}`, {
-      method: "DELETE",
-      token: adminToken,
-      body: { reason: "Cleanup test account" },
+    const opsCatDeny = await call(enabledServer.baseUrl, "/api/v1/admin/products/1", {
+      method: "PATCH",
+      token: opsToken,
+      body: { price: 999 },
     });
-    assert.equal(deleted.status, 200);
+    assert.equal(opsCatDeny.status, 403);
 
-    const audit = await call(enabledServer.baseUrl, "/api/v1/admin/audit-logs", {
-      token: adminToken,
+    // Logistics can record courier COD collection & update Dhaka hub zones, but gets 403 on bank_reconciled & Finance summary
+    const zoneOk = await call(enabledServer.baseUrl, "/api/v1/admin/hub/zones/dhaka-mirpur", {
+      method: "PATCH",
+      token: logisticsToken,
+      body: { deliveryFee: 90 },
     });
-    assert.equal(audit.status, 200);
-    const actions = (audit.data.entries as Array<{ action: string }>).map((e) => e.action);
-    assert.ok(actions.includes("user.created"));
-    assert.ok(actions.includes("user.suspended"));
-    assert.ok(actions.includes("inventory.adjusted"));
-    assert.ok(actions.includes("user.deleted"));
+    assert.equal(zoneOk.status, 200);
+    const logisticsStockDeny = await call(enabledServer.baseUrl, "/api/v1/admin/products/1/stock", {
+      method: "POST",
+      token: logisticsToken,
+      body: { mode: "delta", quantity: 1, reason: "Restock" },
+    });
+    assert.equal(logisticsStockDeny.status, 403);
+    const logisticsFinanceDeny = await call(enabledServer.baseUrl, "/api/v1/admin/finance/summary", {
+      token: logisticsToken,
+    });
+    assert.equal(logisticsFinanceDeny.status, 403);
+  });
+
+  it("executes Blueprint v2.0 Stage 1-7 end-to-end workflow with commercial gate, separation-of-duties & executive BI", async () => {
+    const loginRole = async (email: string) => {
+      const res = await call(enabledServer.baseUrl, "/api/v1/auth/login", {
+        method: "POST",
+        body: { email, password: "ZipGripDemo2026!" },
+      });
+      assert.equal(res.status, 200);
+      return res.data.accessToken as string;
+    };
+
+    const commercialToken = await loginRole("commercial@zipgrip.com");
+    const marketingToken = await loginRole("marketing@zipgrip.com");
+    const csToken = await loginRole("cs@zipgrip.com");
+    const ordersToken = await loginRole("orders@zipgrip.com");
+    const opsToken = await loginRole("ops@zipgrip.com");
+    const logisticsToken = await loginRole("logistics@zipgrip.com");
+
+    // Stage 1: Commercial suppliers, research & new product (offerReady: false initially)
+    const supRes = await call(enabledServer.baseUrl, "/api/v1/admin/suppliers", { token: commercialToken });
+    assert.equal(supRes.status, 200);
+    assert.ok(supRes.data.suppliers.length >= 2);
+
+    const createdProd = await call(enabledServer.baseUrl, "/api/v1/admin/products", {
+      method: "POST",
+      token: commercialToken,
+      body: {
+        name: "Artisan Jamdani Gift Hamper",
+        categoryId: "gifts",
+        subcategory: "Heritage",
+        price: 2500,
+        landedCost: 1400,
+        supplierName: "Narayanganj Weavers Co.",
+        moq: 15,
+        leadTimeDays: 4,
+        offerReady: false,
+      },
+    });
+    assert.equal(createdProd.status, 201);
+    const newProductId = createdProd.data.id as number;
+    assert.equal(createdProd.data.marginPct, 44);
+
+    // Stage 2: Marketing is blocked (409) from activating a campaign until Commercial marks offerReady: true
+    const blockedCampaign = await call(enabledServer.baseUrl, "/api/v1/admin/marketing/campaigns", {
+      method: "POST",
+      token: marketingToken,
+      body: {
+        name: "Jamdani Hamper Eid Push",
+        channel: "Meta Ads",
+        productId: newProductId,
+        budgetMinor: 20000,
+        status: "Active",
+      },
+    });
+    assert.equal(blockedCampaign.status, 409);
+
+    const approveProd = await call(enabledServer.baseUrl, `/api/v1/admin/products/${newProductId}`, {
+      method: "PATCH",
+      token: commercialToken,
+      body: { offerReady: true },
+    });
+    assert.equal(approveProd.status, 200);
+
+    const activeCampaign = await call(enabledServer.baseUrl, "/api/v1/admin/marketing/campaigns", {
+      method: "POST",
+      token: marketingToken,
+      body: {
+        name: "Jamdani Hamper Eid Push",
+        channel: "Meta Ads",
+        productId: newProductId,
+        budgetMinor: 20000,
+        status: "Active",
+      },
+    });
+    assert.equal(activeCampaign.status, 201);
+
+    // Stage 3: CS creates a Draft Order (New / Pending Review) from Unified Inbox
+    const draftRes = await call(enabledServer.baseUrl, "/api/v1/admin/inbox/conv_wa_101/draft-order", {
+      method: "POST",
+      token: csToken,
+      body: { productId: newProductId, quantity: 1, address: "Road 12, Banani, Dhaka" },
+    });
+    assert.equal(draftRes.status, 201);
+    assert.equal(draftRes.data.order.status, "New / Pending Review");
+    const orderNumber = draftRes.data.order.orderNumber as string;
+
+    // Stage 4: Order Management confirms the draft order
+    const verifyRes = await call(enabledServer.baseUrl, `/api/v1/admin/orders/${orderNumber}/verify`, {
+      method: "POST",
+      token: ordersToken,
+      body: { decision: "confirmed", note: "Customer confirmed via phone" },
+    });
+    assert.equal(verifyRes.status, 200);
+    assert.equal(verifyRes.data.status, "Confirmed");
+
+    // Stage 5: Operations / Inventory stock reservation concurrency, fulfilment pipeline & return inspection
+    const reserveOk = await call(enabledServer.baseUrl, "/api/v1/admin/inventory/reserve", {
+      method: "POST",
+      token: opsToken,
+      body: { orderNumber, productId: newProductId, quantity: 2 },
+    });
+    assert.equal(reserveOk.status, 200);
+    const reserveOverflow = await call(enabledServer.baseUrl, "/api/v1/admin/inventory/reserve", {
+      method: "POST",
+      token: opsToken,
+      body: { orderNumber, productId: newProductId, quantity: 999 },
+    });
+    assert.equal(reserveOverflow.status, 409, "concurrent/excess reservation must be blocked");
+
+    const fulfRes = await call(enabledServer.baseUrl, `/api/v1/admin/warehouse/fulfilment/${orderNumber}`, {
+      method: "POST",
+      token: opsToken,
+      body: { stage: "handed_over", note: "Picked, QC passed, packed, handed to Steadfast" },
+    });
+    assert.equal(fulfRes.status, 200);
+    assert.equal(fulfRes.data.stage, "handed_over");
+
+    const returnInspect = await call(enabledServer.baseUrl, "/api/v1/admin/inventory/return-inspect", {
+      method: "POST",
+      token: opsToken,
+      body: { productId: newProductId, quantity: 1, grade: "damaged" },
+    });
+    assert.equal(returnInspect.status, 200);
+
+    const movRes = await call(enabledServer.baseUrl, "/api/v1/admin/inventory/movements", {
+      token: opsToken,
+    });
+    assert.equal(movRes.status, 200);
+    assert.ok(movRes.data.movements.length >= 2);
+
+    // Stage 6A: Logistics idempotent courier webhook & COD collected, blocked (403) from bank_reconciled
+    const hook1 = await call(enabledServer.baseUrl, "/api/v1/admin/shipments/webhook", {
+      method: "POST",
+      token: logisticsToken,
+      body: { eventId: "evt_courier_1001", orderNumber, status: "delivered" },
+    });
+    assert.equal(hook1.status, 200);
+    assert.equal(hook1.data.deduplicated, false);
+
+    const hookReplay = await call(enabledServer.baseUrl, "/api/v1/admin/shipments/webhook", {
+      method: "POST",
+      token: logisticsToken,
+      body: { eventId: "evt_courier_1001", orderNumber, status: "delivered" },
+    });
+    assert.equal(hookReplay.status, 200);
+    assert.equal(hookReplay.data.deduplicated, true);
+
+    const codCollected = await call(enabledServer.baseUrl, `/api/v1/admin/logistics/cod-reconciliation/${orderNumber}`, {
+      method: "POST",
+      token: logisticsToken,
+      body: { codStatus: "collected_pending_remittance", courierFee: 60 },
+    });
+    assert.equal(codCollected.status, 200);
+    assert.equal(codCollected.data.codStatus, "collected_pending_remittance");
+
+    const logisticsBankDeny = await call(enabledServer.baseUrl, `/api/v1/admin/logistics/cod-reconciliation/${orderNumber}`, {
+      method: "POST",
+      token: logisticsToken,
+      body: { codStatus: "bank_reconciled", courierFee: 60, netSettled: 2500, bankRef: "STL-DENIED" },
+    });
+    assert.equal(logisticsBankDeny.status, 403);
+
+    // Stage 7 & Separation-of-Duties: Commercial initiates approval; Logistics cannot see Executive BI (403)
+    const aprCreate = await call(enabledServer.baseUrl, "/api/v1/admin/approvals", {
+      method: "POST",
+      token: commercialToken,
+      body: { actionType: "price_change", targetType: "product", targetId: String(newProductId), targetLabel: "Jamdani Hamper" },
+    });
+    assert.equal(aprCreate.status, 201);
+    const execDeny = await call(enabledServer.baseUrl, "/api/v1/admin/analytics/executive", {
+      token: logisticsToken,
+    });
+    assert.equal(execDeny.status, 403);
+  });
+});
+
+describe("NineCube HQ Owner-only SSO handoff (GET /auth/ninecube-sso)", () => {
+  const SSO_SECRET = "zipgrip-ninecube-sso-test-secret-0123456789";
+
+  function signHandoffJwt(payload: Record<string, unknown>, secret = SSO_SECRET): string {
+    const header = Buffer.from(JSON.stringify({ alg: "HS256", typ: "JWT" }), "utf8").toString("base64url");
+    const body = Buffer.from(JSON.stringify(payload), "utf8").toString("base64url");
+    const signingInput = `${header}.${body}`;
+    const sig = crypto.createHmac("sha256", secret).update(signingInput).digest("base64url");
+    return `${signingInput}.${sig}`;
+  }
+
+  let ssoServer: RunningServer;
+  let noSecretServer: RunningServer;
+
+  before(async () => {
+    ssoServer = await startServer({
+      mode: "prod",
+      env: {
+        JWT_SIGNING_KEY: JWT_KEY,
+        NINECUBE_SIGNING_SECRET: SSO_SECRET,
+      },
+    });
+    noSecretServer = await startServer({
+      mode: "prod",
+      env: {
+        JWT_SIGNING_KEY: JWT_KEY,
+      },
+    });
+  });
+
+  after(async () => {
+    await ssoServer.stop();
+    await noSecretServer.stop();
+  });
+
+  it("returns 503 when NINECUBE_SIGNING_SECRET is unset", async () => {
+    const res = await fetch(`${noSecretServer.baseUrl}/auth/ninecube-sso?token=abc`, {
+      redirect: "manual",
+    });
+    assert.equal(res.status, 503);
+  });
+
+  it("sets zipgrip_refresh cookie and redirects to /admin for a valid 60s token, then blocks replay", async () => {
+    const nowSec = Math.floor(Date.now() / 1000);
+    const token = signHandoffJwt({
+      iss: "ninecube-hq",
+      tenantId: "ten_dhaka_thread",
+      email: "owner.sso@dhakathread.com",
+      name: "NineCube Owner",
+      role: "Owner",
+      jti: crypto.randomUUID(),
+      iat: nowSec,
+      exp: nowSec + 60,
+    });
+
+    const res = await fetch(`${ssoServer.baseUrl}/auth/ninecube-sso?token=${encodeURIComponent(token)}`, {
+      redirect: "manual",
+    });
+    assert.equal(res.status, 302);
+    assert.equal(res.headers.get("location"), "/admin");
+
+    const setCookie = res.headers.get("set-cookie") ?? "";
+    assert.ok(setCookie.includes("zipgrip_refresh="));
+    assert.ok(setCookie.includes("HttpOnly"));
+    assert.ok(setCookie.includes("Path=/api/v1/auth"));
+
+    // Exchange the minted refresh cookie for an admin session
+    const cookiePair = setCookie.split(";")[0] ?? "";
+    const refreshRes = await fetch(`${ssoServer.baseUrl}/api/v1/auth/refresh`, {
+      method: "POST",
+      headers: {
+        cookie: cookiePair,
+        "X-Tenant-Id": "zipgrip-dhaka",
+      },
+    });
+    assert.equal(refreshRes.status, 200);
+    const session = (await refreshRes.json()) as { role: string; email: string; accessToken: string };
+    assert.equal(session.role, "owner");
+    assert.equal(session.email, "owner.sso@dhakathread.com");
+    assert.ok(session.accessToken);
+
+    // Replay of same jti returns 401
+    const replayRes = await fetch(`${ssoServer.baseUrl}/auth/ninecube-sso?token=${encodeURIComponent(token)}`, {
+      redirect: "manual",
+    });
+    assert.equal(replayRes.status, 401);
+  });
+
+  it("rejects expired or tampered tokens with 401", async () => {
+    const nowSec = Math.floor(Date.now() / 1000);
+    const expiredToken = signHandoffJwt({
+      iss: "ninecube-hq",
+      tenantId: "ten_dhaka_thread",
+      email: "owner.sso@dhakathread.com",
+      name: "NineCube Owner",
+      role: "Owner",
+      jti: crypto.randomUUID(),
+      iat: nowSec - 120,
+      exp: nowSec - 10,
+    });
+    const expiredRes = await fetch(`${ssoServer.baseUrl}/auth/ninecube-sso?token=${encodeURIComponent(expiredToken)}`, {
+      redirect: "manual",
+    });
+    assert.equal(expiredRes.status, 401);
+
+    const tamperedToken = signHandoffJwt(
+      {
+        iss: "ninecube-hq",
+        tenantId: "ten_dhaka_thread",
+        email: "owner.sso@dhakathread.com",
+        name: "NineCube Owner",
+        role: "Owner",
+        jti: crypto.randomUUID(),
+        iat: nowSec,
+        exp: nowSec + 60,
+      },
+      "wrong-signing-secret"
+    );
+    const tamperedRes = await fetch(`${ssoServer.baseUrl}/auth/ninecube-sso?token=${encodeURIComponent(tamperedToken)}`, {
+      redirect: "manual",
+    });
+    assert.equal(tamperedRes.status, 401);
+  });
+});
+
+
+describe("Event-Driven Work Centre, Workflow Engine, Handovers, Exceptions & Operational Intelligence", () => {
+  let wcServer: RunningServer;
+
+  before(async () => {
+    wcServer = await startServer({
+      mode: "prod",
+      env: {
+        JWT_SIGNING_KEY: JWT_KEY,
+        ENABLE_TEST_ACCOUNTS: "true",
+        TEST_USERS_PASSWORD: "ZipGripDemo2026!",
+      },
+    });
+  });
+
+  after(async () => {
+    await wcServer.stop();
+  });
+
+  it("enforces customer 403 isolation and verifies tasks, dependencies, handovers, comments, exceptions, outbox & intelligence", async () => {
+    const custLogin = await call<{ accessToken: string }>(wcServer.baseUrl, "/api/v1/auth/login", {
+      method: "POST",
+      body: { email: "amina@zipgrip.com", password: "ZipGripDemo2026!" },
+    });
+    assert.equal(custLogin.status, 200);
+    const custDeny = await call(wcServer.baseUrl, "/api/v1/admin/work-centre/summary", {
+      token: custLogin.data.accessToken,
+    });
+    assert.equal(custDeny.status, 403);
+
+    const csLogin = await call<{ accessToken: string }>(wcServer.baseUrl, "/api/v1/auth/login", {
+      method: "POST",
+      body: { email: "cs@zipgrip.com", password: "ZipGripDemo2026!" },
+    });
+    const orderLogin = await call<{ accessToken: string }>(wcServer.baseUrl, "/api/v1/auth/login", {
+      method: "POST",
+      body: { email: "orders@zipgrip.com", password: "ZipGripDemo2026!" },
+    });
+    const opsLogin = await call<{ accessToken: string }>(wcServer.baseUrl, "/api/v1/auth/login", {
+      method: "POST",
+      body: { email: "ops@zipgrip.com", password: "ZipGripDemo2026!" },
+    });
+    assert.equal(csLogin.status, 200);
+    assert.equal(orderLogin.status, 200);
+    assert.equal(opsLogin.status, 200);
+
+    // 1. Task dependencies: dependent task cannot complete before prerequisite
+    const t1 = await call<{ id: string }>(wcServer.baseUrl, "/api/v1/admin/work-centre/tasks", {
+      method: "POST",
+      token: orderLogin.data.accessToken,
+      body: { title: "Verify customer address", departmentId: "order_management", assignedRole: "order_management", priority: "high" },
+    });
+    assert.equal(t1.status, 201);
+
+    const t2 = await call<{ id: string; status: string }>(wcServer.baseUrl, "/api/v1/admin/work-centre/tasks", {
+      method: "POST",
+      token: opsLogin.data.accessToken,
+      body: { title: "Pick parcel", departmentId: "operations", assignedRole: "operations_inventory", dependsOnTaskId: t1.data.id },
+    });
+    assert.equal(t2.status, 201);
+    assert.equal(t2.data.status, "blocked");
+
+    const blockedAttempt = await call(wcServer.baseUrl, `/api/v1/admin/work-centre/tasks/${t2.data.id}`, {
+      method: "PATCH",
+      token: opsLogin.data.accessToken,
+      body: { status: "completed" },
+    });
+    assert.equal(blockedAttempt.status, 409);
+
+    const t1Done = await call(wcServer.baseUrl, `/api/v1/admin/work-centre/tasks/${t1.data.id}`, {
+      method: "PATCH",
+      token: orderLogin.data.accessToken,
+      body: { status: "completed" },
+    });
+    assert.equal(t1Done.status, 200);
+
+    const t2Done = await call<{ status: string }>(wcServer.baseUrl, `/api/v1/admin/work-centre/tasks/${t2.data.id}`, {
+      method: "PATCH",
+      token: opsLogin.data.accessToken,
+      body: { status: "completed" },
+    });
+    assert.equal(t2Done.status, 200);
+    assert.equal(t2Done.data.status, "completed");
+
+    // 2. Inter-department handover + rejection requires reason + acceptance + comments + notifications
+    const hnd = await call<{ id: string }>(wcServer.baseUrl, "/api/v1/admin/work-centre/handovers", {
+      method: "POST",
+      token: csLogin.data.accessToken,
+      body: { toDepartment: "order_management", entityLabel: "ZG-HANDOVER-1", summary: "Verify COD order" },
+    });
+    assert.equal(hnd.status, 201);
+
+    const rejectNoReason = await call(wcServer.baseUrl, `/api/v1/admin/work-centre/handovers/${hnd.data.id}/decide`, {
+      method: "POST",
+      token: orderLogin.data.accessToken,
+      body: { decision: "rejected", reason: "" },
+    });
+    assert.equal(rejectNoReason.status, 400);
+
+    const acceptHnd = await call<{ status: string }>(wcServer.baseUrl, `/api/v1/admin/work-centre/handovers/${hnd.data.id}/decide`, {
+      method: "POST",
+      token: orderLogin.data.accessToken,
+      body: { decision: "accepted" },
+    });
+    assert.equal(acceptHnd.status, 200);
+    assert.equal(acceptHnd.data.status, "accepted");
+
+    const cmt = await call<{ id: string }>(wcServer.baseUrl, "/api/v1/admin/work-centre/comments", {
+      method: "POST",
+      token: csLogin.data.accessToken,
+      body: { entityType: "order", entityId: "ZG-HANDOVER-1", body: "Please prioritize @operations", commentType: "cross_dept_request", mentions: ["@operations"] },
+    });
+    assert.equal(cmt.status, 201);
+
+    const notifs = await call<{ notifications: Array<{ id: string; readAtUtc: string | null }> }>(
+      wcServer.baseUrl,
+      "/api/v1/admin/work-centre/notifications",
+      { token: opsLogin.data.accessToken }
+    );
+    assert.equal(notifs.status, 200);
+    assert.ok(notifs.data.notifications.length >= 1);
+    const readRes = await call<{ readAtUtc: string | null }>(
+      wcServer.baseUrl,
+      `/api/v1/admin/work-centre/notifications/${notifs.data.notifications[0]!.id}/read`,
+      { method: "POST", token: opsLogin.data.accessToken }
+    );
+    assert.equal(readRes.status, 200);
+    assert.ok(readRes.data.readAtUtc);
+
+    // 3. Exceptions (all 18 types exposed) + escalation + resolution
+    const exc = await call<{ id: string; status: string }>(wcServer.baseUrl, "/api/v1/admin/work-centre/exceptions", {
+      method: "POST",
+      token: opsLogin.data.accessToken,
+      body: { exceptionType: "cod_mismatch", ownerDepartment: "finance", priority: "high", reason: "Courier cash short by 200 BDT" },
+    });
+    assert.equal(exc.status, 201);
+    const excList = await call<{ exceptionTypes: string[] }>(wcServer.baseUrl, "/api/v1/admin/work-centre/exceptions", {
+      token: opsLogin.data.accessToken,
+    });
+    assert.equal(excList.data.exceptionTypes.length, 18);
+
+    const excResolve = await call<{ status: string }>(wcServer.baseUrl, `/api/v1/admin/work-centre/exceptions/${exc.data.id}`, {
+      method: "PATCH",
+      token: opsLogin.data.accessToken,
+      body: { status: "resolved", resolutionNote: "Courier remitted difference" },
+    });
+    assert.equal(excResolve.status, 200);
+    assert.equal(excResolve.data.status, "resolved");
+
+    // 4. Operational Intelligence & Workflow Outbox
+    const wf = await call<{ definitions: unknown[]; outbox: unknown[] }>(wcServer.baseUrl, "/api/v1/admin/work-centre/workflows", {
+      token: opsLogin.data.accessToken,
+    });
+    assert.equal(wf.status, 200);
+    assert.ok(wf.data.definitions.length >= 6);
+
+    const intel = await call<{ departmentScorecards: unknown[]; kpis: { grossMarginPct: number }; activityHistory: unknown[] }>(
+      wcServer.baseUrl,
+      "/api/v1/admin/work-centre/intelligence",
+      { token: opsLogin.data.accessToken }
+    );
+    assert.equal(intel.status, 200);
+    assert.equal(intel.data.departmentScorecards.length, 8);
+    assert.ok(intel.data.activityHistory.length >= 1);
+  });
+});
+
+
+describe("Product Master Lifecycle, Media Studio, Version Control, Change Requests & Impact Engine", () => {
+  const SSO_SECRET = "zipgrip-ninecube-pm-test-secret-0123456789";
+  let pmServer: RunningServer;
+
+  function signOwnerJwt(): string {
+    const nowSec = Math.floor(Date.now() / 1000);
+    const header = Buffer.from(JSON.stringify({ alg: "HS256", typ: "JWT" }), "utf8").toString("base64url");
+    const body = Buffer.from(
+      JSON.stringify({
+        iss: "ninecube-hq",
+        tenantId: "ten_dhaka_thread",
+        email: "owner.pm@dhakathread.com",
+        name: "PM Owner",
+        role: "Owner",
+        jti: crypto.randomUUID(),
+        iat: nowSec,
+        exp: nowSec + 60,
+      }),
+      "utf8"
+    ).toString("base64url");
+    const sig = crypto.createHmac("sha256", SSO_SECRET).update(`${header}.${body}`).digest("base64url");
+    return `${header}.${body}.${sig}`;
+  }
+
+  before(async () => {
+    pmServer = await startServer({
+      mode: "prod",
+      env: {
+        JWT_SIGNING_KEY: JWT_KEY,
+        NINECUBE_SIGNING_SECRET: SSO_SECRET,
+        ENABLE_TEST_ACCOUNTS: "true",
+        TEST_USERS_PASSWORD: "ZipGripDemo2026!",
+      },
+    });
+  });
+
+  after(async () => {
+    await pmServer.stop();
+  });
+
+  it("verifies media versioning, price protection on confirmed orders, change requests, impact preview & discontinuation", async () => {
+    const commLogin = await call<{ accessToken: string }>(pmServer.baseUrl, "/api/v1/auth/login", {
+      method: "POST",
+      body: { email: "commercial@zipgrip.com", password: "ZipGripDemo2026!" },
+    });
+    const mktLogin = await call<{ accessToken: string }>(pmServer.baseUrl, "/api/v1/auth/login", {
+      method: "POST",
+      body: { email: "marketing@zipgrip.com", password: "ZipGripDemo2026!" },
+    });
+    const csLogin = await call<{ accessToken: string }>(pmServer.baseUrl, "/api/v1/auth/login", {
+      method: "POST",
+      body: { email: "cs@zipgrip.com", password: "ZipGripDemo2026!" },
+    });
+    const ordLogin = await call<{ accessToken: string }>(pmServer.baseUrl, "/api/v1/auth/login", {
+      method: "POST",
+      body: { email: "orders@zipgrip.com", password: "ZipGripDemo2026!" },
+    });
+
+    // Owner via NineCube SSO
+    const ssoRes = await fetch(`${pmServer.baseUrl}/auth/ninecube-sso?token=${encodeURIComponent(signOwnerJwt())}`, {
+      redirect: "manual",
+    });
+    assert.equal(ssoRes.status, 302);
+    const cookiePair = (ssoRes.headers.get("set-cookie") ?? "").split(";")[0] ?? "";
+    const refreshRes = await fetch(`${pmServer.baseUrl}/api/v1/auth/refresh`, {
+      method: "POST",
+      headers: { cookie: cookiePair, "X-Tenant-Id": "zipgrip-dhaka" },
+    });
+    const ownerSession = (await refreshRes.json()) as { accessToken: string };
+    const ownerToken = ownerSession.accessToken;
+
+    // 1. Commercial creates product #id
+    const prodRes = await call<{ id: number; price: number; image: string }>(pmServer.baseUrl, "/api/v1/admin/products", {
+      method: "POST",
+      token: commLogin.data.accessToken,
+      body: { name: "Jamdani Heritage Box", categoryId: "gifts", subcategory: "Curated", price: 2000, landedCost: 1100, offerReady: true },
+    });
+    assert.equal(prodRes.status, 201);
+    const pid = prodRes.data.id;
+    const originalImage = prodRes.data.image;
+
+    // 2. Marketing creates active campaign & requests image replacement via Change Request (cannot upload directly: 403)
+    const cmpRes = await call<{ id: string }>(pmServer.baseUrl, "/api/v1/admin/marketing/campaigns", {
+      method: "POST",
+      token: mktLogin.data.accessToken,
+      body: { name: "Jamdani Launch", channel: "Meta Ads", productId: pid, budgetMinor: 12000, status: "Active" },
+    });
+    assert.equal(cmpRes.status, 201);
+
+    const mktUploadDeny = await call(pmServer.baseUrl, `/api/v1/admin/products/${pid}/media`, {
+      method: "POST",
+      token: mktLogin.data.accessToken,
+      body: { url: "/images/new-hero.jpg", mediaRole: "primary" },
+    });
+    assert.equal(mktUploadDeny.status, 403);
+
+    const crRes = await call<{ id: string; status: string }>(pmServer.baseUrl, `/api/v1/admin/products/${pid}/change-requests`, {
+      method: "POST",
+      token: mktLogin.data.accessToken,
+      body: { category: "image_replacement", businessReason: "Need higher contrast studio hero" },
+    });
+    assert.equal(crRes.status, 201);
+    assert.equal(crRes.data.status, "Submitted");
+
+    // 3. Commercial uploads new media version via direct PNG file upload (and rejects invalid magic bytes) -> live image preserved until approved & published
+    const invalidUpload = await call(pmServer.baseUrl, `/api/v1/admin/products/${pid}/media`, {
+      method: "POST",
+      token: commLogin.data.accessToken,
+      body: { fileDataBase64: Buffer.from("not-an-image").toString("base64"), mimeType: "image/png", mediaRole: "primary" },
+    });
+    assert.equal(invalidUpload.status, 400);
+
+    const tinyPngBase64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+    const mediaUpload = await call<{ id: string; url: string; approvalStatus: string }>(pmServer.baseUrl, `/api/v1/admin/products/${pid}/media`, {
+      method: "POST",
+      token: commLogin.data.accessToken,
+      body: { fileDataBase64: tinyPngBase64, mimeType: "image/png", mediaRole: "primary", altText: "Jamdani v2" },
+    });
+    assert.equal(mediaUpload.status, 201);
+    assert.ok(mediaUpload.data.url.startsWith("/uploads/products/"));
+
+    const publishEarly = await call(pmServer.baseUrl, `/api/v1/admin/products/${pid}/media/${mediaUpload.data.id}/publish`, {
+      method: "POST",
+      token: ownerToken,
+    });
+    assert.equal(publishEarly.status, 409);
+
+    const approveMedia = await call(pmServer.baseUrl, `/api/v1/admin/products/${pid}/media/${mediaUpload.data.id}/approve`, {
+      method: "POST",
+      token: ownerToken,
+    });
+    assert.equal(approveMedia.status, 200);
+
+    const publishMedia = await call<{ publishedProductImage: string }>(
+      pmServer.baseUrl,
+      `/api/v1/admin/products/${pid}/media/${mediaUpload.data.id}/publish`,
+      { method: "POST", token: ownerToken }
+    );
+    assert.equal(publishMedia.status, 200);
+    assert.equal(publishMedia.data.publishedProductImage, mediaUpload.data.url);
+    assert.notEqual(originalImage, publishMedia.data.publishedProductImage);
+
+    // 4. Create 1 confirmed order and 1 draft order via CS inbox before price change
+    const convRes = await call<{ conversations: Array<{ id: string }> }>(pmServer.baseUrl, "/api/v1/admin/inbox", {
+      token: csLogin.data.accessToken,
+    });
+    const draft1 = await call<{ order: { orderNumber: string } }>(
+      pmServer.baseUrl,
+      `/api/v1/admin/inbox/${convRes.data.conversations[0]!.id}/draft-order`,
+      {
+        method: "POST",
+        token: csLogin.data.accessToken,
+        body: { productId: pid, quantity: 1, address: "Banani Road 11, Dhaka" },
+      }
+    );
+    assert.equal(draft1.status, 201);
+    const confirmedOrderNo = draft1.data.order.orderNumber;
+    const verifyRes = await call(pmServer.baseUrl, `/api/v1/admin/orders/${confirmedOrderNo}/verify`, {
+      method: "POST",
+      token: ordLogin.data.accessToken,
+      body: { decision: "confirmed" },
+    });
+    assert.equal(verifyRes.status, 200);
+
+    const draft2 = await call<{ order: { orderNumber: string } }>(
+      pmServer.baseUrl,
+      `/api/v1/admin/inbox/${convRes.data.conversations[0]!.id}/draft-order`,
+      {
+        method: "POST",
+        token: csLogin.data.accessToken,
+        body: { productId: pid, quantity: 1, address: "Gulshan 2, Dhaka" },
+      }
+    );
+    assert.equal(draft2.status, 201);
+    const draftOrderNo = draft2.data.order.orderNumber;
+
+    // 5. Propose price change -> separation of duties blocks self-approval -> Owner approves -> confirmed order retains 2000 BDT, draft flagged
+    const verPropose = await call<{ id: string }>(pmServer.baseUrl, `/api/v1/admin/products/${pid}/versions`, {
+      method: "POST",
+      token: commLogin.data.accessToken,
+      body: { price: 2450, changeReason: "Updated packaging & silk cost" },
+    });
+    assert.equal(verPropose.status, 201);
+
+    const selfApprove = await call(pmServer.baseUrl, `/api/v1/admin/products/${pid}/versions/${verPropose.data.id}/approve`, {
+      method: "POST",
+      token: commLogin.data.accessToken,
+    });
+    assert.equal(selfApprove.status, 403);
+
+    const ownerApprove = await call<{ activePrice: number; priceChanged: boolean }>(
+      pmServer.baseUrl,
+      `/api/v1/admin/products/${pid}/versions/${verPropose.data.id}/approve`,
+      { method: "POST", token: ownerToken }
+    );
+    assert.equal(ownerApprove.status, 200);
+    assert.equal(ownerApprove.data.priceChanged, true);
+    assert.equal(ownerApprove.data.activePrice, 2450);
+
+    const ordersAfter = await call<{ orders: Array<{ orderNumber: string; items: Array<{ unitPrice: number }> }> }>(
+      pmServer.baseUrl,
+      "/api/v1/admin/orders",
+      { token: ordLogin.data.accessToken }
+    );
+    const confirmedRow = ordersAfter.data.orders.find((o) => o.orderNumber === confirmedOrderNo);
+    assert.equal(confirmedRow?.items[0]?.unitPrice, 2000);
+
+    const tasksAfter = await call<{ tasks: Array<{ entityId: string; title: string }> }>(
+      pmServer.baseUrl,
+      "/api/v1/admin/work-centre/tasks",
+      { token: ordLogin.data.accessToken }
+    );
+    assert.ok(tasksAfter.data.tasks.some((t) => t.entityId === draftOrderNo && t.title.includes("Revalidate")));
+
+    // 6. Impact preview & Discontinuation pauses active campaign
+    const impact = await call<{ dependencies: unknown[]; confirmedOrdersProtected: boolean }>(
+      pmServer.baseUrl,
+      `/api/v1/admin/products/${pid}/impact-preview`,
+      { method: "POST", token: ownerToken, body: { changeType: "discontinuation" } }
+    );
+    assert.equal(impact.status, 200);
+    assert.equal(impact.data.confirmedOrdersProtected, true);
+    assert.ok(impact.data.dependencies.length >= 2);
+
+    const disc = await call<{ lifecycleState: string }>(
+      pmServer.baseUrl,
+      `/api/v1/admin/products/${pid}/lifecycle`,
+      { method: "POST", token: ownerToken, body: { state: "discontinued", reason: "Supplier EOL" } }
+    );
+    assert.equal(disc.status, 200);
+    assert.equal(disc.data.lifecycleState, "discontinued");
+
+    const cmpsAfter = await call<{ campaigns: Array<{ id: string; status: string }> }>(
+      pmServer.baseUrl,
+      "/api/v1/admin/marketing/campaigns",
+      { token: mktLogin.data.accessToken }
+    );
+    assert.equal(cmpsAfter.data.campaigns.find((c) => c.id === cmpRes.data.id)?.status, "Paused");
   });
 });

@@ -44,7 +44,6 @@ const checkoutSchema = z.object({
     ),
   address: z.string().trim().min(4, "Street address is required.").max(240, "Address is too long."),
   area: z.string().trim().min(2, "Area or Thana is required.").max(120, "Area is too long."),
-  district: z.string().min(1, "Select a delivery district."),
 });
 
 const INITIAL_GIFT_DETAILS: GiftWrapPayload = {
@@ -78,15 +77,16 @@ export function CheckoutPage() {
   const { openTracker, recordRecentOrder } = useOrderTracking();
   const queryClient = useQueryClient();
 
+  const hub = tenant.hub;
   const activeZones = useMemo(() => getActiveHubZones(tenant), [tenant]);
-  const primaryCity = tenant.hub?.city || "Dhaka";
+  const primaryCity = hub.city;
+  const hubAcceptingOrders = hub.active && activeZones.length > 0;
 
   const [customerName, setCustomerName] = useState(user?.fullName ?? "");
   const [customerPhone, setCustomerPhone] = useState("");
   const [customerEmail, setCustomerEmail] = useState(user?.email ?? "");
   const [address, setAddress] = useState("");
   const [area, setArea] = useState("");
-  const [district, setDistrict] = useState(primaryCity);
   const [deliveryNote, setDeliveryNote] = useState("");
   const [selectedZoneId, setSelectedZoneId] = useState<string>(activeZones[0]?.id ?? "");
   const [paymentMethod] = useState<"cash_on_delivery" | "bkash" | "card">("cash_on_delivery");
@@ -99,11 +99,7 @@ export function CheckoutPage() {
   // Keep a stable Idempotency-Key per checkout payload so retries/double-clicks never duplicate orders.
   const idempotencyKeyRef = useRef<{ signature: string; key: string } | null>(null);
 
-  // Sync city and default active zone when tenant config refreshes.
-  useEffect(() => {
-    setDistrict(primaryCity);
-  }, [primaryCity]);
-
+  // Keep the selected zone valid when the hub configuration refreshes.
   useEffect(() => {
     if (activeZones.length === 0) {
       setSelectedZoneId("");
@@ -121,7 +117,7 @@ export function CheckoutPage() {
     setPromoZoneId(selectedZone?.id ?? null);
   }, [selectedZone?.id, setPromoZoneId]);
 
-  const deliveryFee = selectedZone?.deliveryFee ?? tenant.deliveryFees.insideMetro;
+  const deliveryFee = selectedZone?.deliveryFee ?? 0;
   const selectedGiftWrap =
     GIFT_WRAP_OPTIONS.find((opt) => opt.id === giftWrapStyle) ?? GIFT_WRAP_OPTIONS[0]!;
   const giftWrapFee = selectedGiftWrap.fee;
@@ -130,6 +126,7 @@ export function CheckoutPage() {
 
   if (confirmation) {
     const gift = confirmation.giftWrap;
+    const confirmationHub = confirmation.hubName ?? hub.name;
     return (
       <section className="mx-auto max-w-xl px-4 py-20 text-center" data-testid="order-success">
         <CheckCircle2 className="mx-auto h-11 w-11 text-navy" strokeWidth={1.5} aria-hidden="true" />
@@ -138,19 +135,27 @@ export function CheckoutPage() {
         </p>
         <h1 className="mt-2 font-sans text-4xl font-semibold text-navy">Order confirmed</h1>
         <p className="mt-3 text-sm leading-relaxed text-secondary">
-          Thank you — our {tenant.name} dispatch team will message you prior to delivery.
+          Thank you — {confirmationHub} will dispatch your order and message you before delivery.
         </p>
 
-        {confirmation.deliveryZoneName && (
-          <p
-            data-testid="confirm-zone"
-            className="mt-3 inline-flex items-center gap-1.5 rounded-full border border-line bg-cream px-3.5 py-1 text-xs font-semibold text-navy"
-          >
+        <div
+          data-testid="confirm-hub-zone"
+          className="mt-3 flex flex-wrap items-center justify-center gap-1.5 text-xs font-semibold text-navy"
+        >
+          <span className="inline-flex items-center gap-1.5 rounded-full border border-line bg-surface px-3.5 py-1">
             <MapPin className="h-3.5 w-3.5 text-gold-text" strokeWidth={1.8} aria-hidden="true" />
-            {confirmation.deliveryZoneName}
-            {confirmation.estimatedWindow ? ` · ${confirmation.estimatedWindow}` : ""}
-          </p>
-        )}
+            {confirmationHub}
+          </span>
+          {confirmation.deliveryZoneName && (
+            <span
+              data-testid="confirm-zone"
+              className="inline-flex items-center gap-1.5 rounded-full border border-line bg-cream px-3.5 py-1"
+            >
+              {confirmation.deliveryZoneName}
+              {confirmation.estimatedWindow ? ` · ${confirmation.estimatedWindow}` : ""}
+            </span>
+          )}
+        </div>
 
         <dl className="tabular mx-auto mt-8 max-w-sm space-y-2.5 border border-line bg-cream p-6 text-left text-sm">
           <div className="flex justify-between">
@@ -275,7 +280,6 @@ export function CheckoutPage() {
       customerEmail,
       address,
       area,
-      district,
     });
 
     const nextErrors: Record<string, string> = {};
@@ -286,8 +290,10 @@ export function CheckoutPage() {
       }
     }
 
-    if (activeZones.length > 0 && !selectedZone) {
-      nextErrors.zoneId = "Select an active Dhaka special delivery zone.";
+    if (!hub.active) {
+      nextErrors.zoneId = `${hub.name} is not accepting orders right now.`;
+    } else if (!selectedZone) {
+      nextErrors.zoneId = `Select an active ${hub.city} special delivery zone.`;
     }
 
     if (giftWrapStyle !== "none") {
@@ -310,6 +316,7 @@ export function CheckoutPage() {
 
     const orderPayload = {
       ...parsed.data,
+      district: primaryCity,
       customerEmail: parsed.data.customerEmail || null,
       deliveryNote: deliveryNote.trim().slice(0, 500) || null,
       deliveryZone: "inside_metro" as const,
@@ -373,7 +380,8 @@ export function CheckoutPage() {
         Delivery, gifting, and payment
       </h1>
       <p className="mt-1.5 text-sm text-secondary sm:text-[15px]">
-        Same-day special-zone dispatch across {tenant.regionLabel}.
+        Same-day dispatch from {hub.name} across {activeZones.length} {hub.city} special{" "}
+        {activeZones.length === 1 ? "zone" : "zones"}.
       </p>
 
       {/* Not a <form>: PromoCodePanel renders its own form and HTML forbids nested forms. */}
@@ -468,8 +476,27 @@ export function CheckoutPage() {
               </h2>
             </div>
             <p className="mt-3 text-sm leading-relaxed text-secondary">
-              Choose your Dhaka City zone for guaranteed same-day dispatch and accurate zone pricing.
+              {hub.name} dispatches across {hub.regionLabel}. Choose your special zone for same-day
+              handling, its cutoff, and accurate zone pricing.
             </p>
+            <div
+              data-testid="checkout-hub-summary"
+              className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 rounded-xl border border-line bg-cream/60 px-3.5 py-2.5 text-xs text-secondary"
+            >
+              <span className="inline-flex items-center gap-1.5 font-semibold text-navy">
+                <MapPin className="h-3.5 w-3.5 text-gold-text" strokeWidth={1.8} aria-hidden="true" />
+                {hub.name}
+              </span>
+              <span>{hub.address}</span>
+              <span className="tabular">
+                Open {hub.operatingHours} · Same-day cutoff {hub.sameDayCutoff}
+              </span>
+            </div>
+            {!hubAcceptingOrders && (
+              <p className="mt-3 rounded-lg border border-danger/30 bg-danger-bg px-3.5 py-2 text-xs text-danger">
+                {hub.name} has no active special zones right now. Please check back shortly.
+              </p>
+            )}
             <div className="mt-4 grid gap-3 sm:grid-cols-2" data-testid="special-zones-list">
               {activeZones.map((zone) => {
                 const isSelected = selectedZone?.id === zone.id;
@@ -593,24 +620,19 @@ export function CheckoutPage() {
                 </div>
                 <div>
                   <label htmlFor="checkout-district" className="mb-1.5 block text-[13px] font-semibold text-ink">
-                    City / District
+                    Hub city
                   </label>
-                  <select
+                  <Input
                     id="checkout-district"
-                    value={district}
-                    onChange={(e) => setDistrict(e.target.value)}
+                    value={primaryCity}
+                    readOnly
+                    aria-readonly="true"
                     autoComplete="address-level1"
-                    aria-invalid={Boolean(fieldErrors.district)}
-                    aria-describedby="err-district"
-                    className="flex h-10.5 w-full rounded-lg border border-line-strong bg-paper/45 px-3 text-sm text-ink focus-visible:bg-surface focus-visible:outline-2 focus-visible:outline-navy"
-                  >
-                    <option value={primaryCity}>{primaryCity} City (Active Special Zones)</option>
-                  </select>
-                  <p className="mt-1.5 text-xs text-muted">
-                    Delivering across active {primaryCity} City zones. Additional cities launching soon.
-                  </p>
-                  <p id="err-district" className="mt-0.5 min-h-4 text-xs text-danger">
-                    {fieldErrors.district ?? ""}
+                    aria-describedby="checkout-hub-hint"
+                    className="h-10.5 cursor-default rounded-lg border-line-strong bg-cream/60 text-ink focus-visible:bg-cream/60"
+                  />
+                  <p id="checkout-hub-hint" className="mt-1.5 text-xs text-muted">
+                    Fulfilled by {hub.name} across active {hub.regionLabel} special zones.
                   </p>
                 </div>
               </div>
@@ -686,7 +708,7 @@ export function CheckoutPage() {
                 <span>Card or Online Payment (coming soon)</span>
               </label>
               <p id="payment-coming-soon" className="text-xs text-muted">
-                Online payment gateways are not live yet. Please pay cash when your parcel arrives.
+                Online payment gateways are not live yet. Please pay cash when your order arrives.
               </p>
             </div>
           </fieldset>
@@ -784,7 +806,7 @@ export function CheckoutPage() {
             variant="primary"
             size="lg"
             className="mt-6 w-full"
-            disabled={submitting}
+            disabled={submitting || !hubAcceptingOrders}
             onClick={() => void handleSubmit()}
             data-testid="place-order-btn"
           >

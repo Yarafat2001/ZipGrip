@@ -3,12 +3,10 @@ import { Check, ChevronDown, RotateCcw, SlidersHorizontal } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
-  ARTISAN_MATERIALS,
   GOLD_FINISHES,
   PRICE_PRESETS,
   SORT_OPTIONS,
   countActiveFilters,
-  type ArtisanMaterialId,
   type CatalogFilterState,
   type CatalogSortId,
   type GoldFinishId,
@@ -19,11 +17,12 @@ import { cn } from "@/lib/utils";
 interface CatalogFilterSidebarProps {
   filters: CatalogFilterState;
   facetCounts: {
-    materials: Record<ArtisanMaterialId, number>;
     finishes: Record<GoldFinishId, number>;
   };
+  inStockCount: number;
+  totalCount: number;
   currencySymbol: string;
-  onToggleMaterial: (id: ArtisanMaterialId) => void;
+  onToggleInStockOnly: () => void;
   onToggleFinish: (id: GoldFinishId) => void;
   onSelectPricePreset: (id: PricePresetId) => void;
   onCustomPriceChange: (min: string, max: string) => void;
@@ -75,14 +74,16 @@ function AccordionSection({
 }
 
 /**
- * Luxury editorial filter & sorting rail for ZipGrip catalog pages.
- * Covers sorting, artisan materials, gold hardware/foil finishes, and price ranges.
+ * Optimized storefront filter & sorting rail for ZipGrip catalog pages.
+ * Hides zero-count facets automatically and provides availability + price + finish filtering.
  */
 export function CatalogFilterSidebar({
   filters,
   facetCounts,
+  inStockCount,
+  totalCount,
   currencySymbol,
-  onToggleMaterial,
+  onToggleInStockOnly,
   onToggleFinish,
   onSelectPricePreset,
   onCustomPriceChange,
@@ -93,6 +94,9 @@ export function CatalogFilterSidebar({
   const activeCount = countActiveFilters(filters);
   const priceActive =
     filters.pricePreset !== "all" || filters.customMin !== "" || filters.customMax !== "";
+  const visibleFinishes = GOLD_FINISHES.filter(
+    (finish) => (facetCounts.finishes[finish.id] ?? 0) > 0 || filters.finishes.includes(finish.id)
+  );
 
   return (
     <div className={cn("bg-surface", className)} data-testid="catalog-filter-sidebar">
@@ -156,126 +160,94 @@ export function CatalogFilterSidebar({
         </div>
       </AccordionSection>
 
-      {/* Artisan Materials */}
+      {/* Availability (Hide Out-of-Stock Strategy) */}
       <AccordionSection
-        title="Artisan materials"
+        title="Availability"
         defaultOpen
-        activeCount={filters.materials.length}
+        activeCount={filters.inStockOnly ? 1 : 0}
       >
-        <ul className="space-y-2" aria-label="Filter by artisan material">
-          {ARTISAN_MATERIALS.map((mat) => {
-            const checked = filters.materials.includes(mat.id);
-            const count = facetCounts.materials[mat.id] ?? 0;
-            const disabled = count === 0 && !checked;
-            return (
-              <li key={mat.id}>
-                <label
+        <label className="flex cursor-pointer items-center justify-between gap-2 rounded-lg border border-line bg-surface px-3 py-2.5 text-[13.5px] transition-colors hover:border-line-strong hover:bg-cream/55">
+          <span className="flex items-center gap-2.5">
+            <input
+              type="checkbox"
+              checked={filters.inStockOnly}
+              onChange={onToggleInStockOnly}
+              data-testid="filter-in-stock-only"
+              className="sr-only"
+            />
+            <span
+              aria-hidden="true"
+              className={cn(
+                "flex h-4 w-4 shrink-0 items-center justify-center border transition-colors",
+                filters.inStockOnly
+                  ? "border-navy bg-navy text-surface"
+                  : "border-line-strong bg-surface"
+              )}
+            >
+              {filters.inStockOnly && <Check className="h-3 w-3" strokeWidth={2.5} />}
+            </span>
+            <span className={cn(filters.inStockOnly ? "font-semibold text-navy" : "font-medium text-ink")}>
+              Hide out-of-stock
+            </span>
+          </span>
+          <span className="tabular text-xs text-muted">
+            {inStockCount}/{totalCount}
+          </span>
+        </label>
+      </AccordionSection>
+
+      {/* Gold Finishes (only shows active finishes with count > 0) */}
+      {visibleFinishes.length > 0 && (
+        <AccordionSection
+          title="Finish & trim"
+          defaultOpen
+          activeCount={filters.finishes.length}
+        >
+          <div className="space-y-2" role="group" aria-label="Filter by finish">
+            {visibleFinishes.map((finish) => {
+              const checked = filters.finishes.includes(finish.id);
+              const count = facetCounts.finishes[finish.id] ?? 0;
+              return (
+                <button
+                  key={finish.id}
+                  type="button"
+                  aria-pressed={checked}
+                  data-testid={`filter-finish-${finish.id}`}
+                  onClick={() => onToggleFinish(finish.id)}
                   className={cn(
-                    "flex items-start justify-between gap-2 text-[13.5px] transition-colors",
-                    disabled
-                      ? "cursor-not-allowed opacity-45"
-                      : "cursor-pointer hover:text-navy"
+                    "flex min-h-11 w-full items-center justify-between gap-2.5 rounded-lg border px-3 py-2 text-left text-[13.5px] transition-all focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-navy",
+                    checked
+                      ? "border-gold bg-cream-gold/60 text-navy-deep"
+                      : "border-line bg-surface text-ink hover:border-line-strong hover:bg-cream/55"
                   )}
                 >
-                  <span className="flex items-start gap-2.5">
-                    <input
-                      type="checkbox"
-                      checked={checked}
-                      disabled={disabled}
-                      onChange={() => onToggleMaterial(mat.id)}
-                      data-testid={`filter-material-${mat.id}`}
-                      className="sr-only"
-                    />
+                  <span className="flex min-w-0 items-center gap-2.5">
                     <span
                       aria-hidden="true"
                       className={cn(
-                        "mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center border transition-colors",
-                        checked
-                          ? "border-navy bg-navy text-surface"
-                          : "border-line-strong bg-surface"
+                        "h-5 w-5 shrink-0 rounded-full border border-navy/15 shadow-[inset_0_1px_1px_rgba(255,255,255,0.6),0_1px_2px_rgba(14,24,40,0.12)]",
+                        finish.swatchClass
                       )}
-                    >
-                      {checked && <Check className="h-3 w-3" strokeWidth={2.5} />}
-                    </span>
-                    <span className="leading-snug">
-                      <span
-                        className={cn(
-                          "block",
-                          checked ? "font-semibold text-navy" : "font-medium text-ink"
-                        )}
-                      >
-                        {mat.label}
+                    />
+                    <span className="min-w-0 leading-snug">
+                      <span className={cn("block truncate", checked ? "font-semibold text-navy" : "font-semibold text-ink")}>
+                        {finish.label}
                       </span>
-                      <span className="block text-xs text-muted">{mat.description}</span>
+                      <span className="block text-xs leading-tight text-muted">
+                        {finish.description}
+                      </span>
                     </span>
                   </span>
-                  <span className="tabular mt-0.5 shrink-0 text-xs text-muted">
+                  <span className="tabular inline-flex shrink-0 items-center gap-1 text-xs font-medium text-muted">
+                    {checked && <Check className="h-3 w-3 text-navy" strokeWidth={2.5} aria-hidden="true" />}
                     {count}
                   </span>
-                </label>
-              </li>
-            );
-          })}
-        </ul>
-      </AccordionSection>
-
-      {/* Gold Finishes */}
-      <AccordionSection
-        title="Gold finishes"
-        defaultOpen
-        activeCount={filters.finishes.length}
-      >
-        <p className="mb-3 text-xs leading-snug text-secondary">
-          Hardware, foil &amp; packaging accent tone. Items marked <span className="tabular font-semibold">0</span> aren&apos;t in this view.
-        </p>
-        <div className="space-y-2" role="group" aria-label="Filter by gold finish">
-          {GOLD_FINISHES.map((finish) => {
-            const checked = filters.finishes.includes(finish.id);
-            const count = facetCounts.finishes[finish.id] ?? 0;
-            const disabled = count === 0 && !checked;
-            return (
-              <button
-                key={finish.id}
-                type="button"
-                disabled={disabled}
-                aria-pressed={checked}
-                title={disabled ? "No matching items in the current category or search" : undefined}
-                data-testid={`filter-finish-${finish.id}`}
-                onClick={() => onToggleFinish(finish.id)}
-                className={cn(
-                  "flex min-h-11 w-full items-center justify-between gap-2.5 rounded-lg border px-3 py-2 text-left text-[13.5px] transition-all focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-navy",
-                  checked
-                    ? "border-gold bg-cream-gold/60 text-navy-deep"
-                    : "border-line bg-surface text-ink hover:border-line-strong hover:bg-cream/55",
-                  disabled && "cursor-not-allowed opacity-45 hover:border-line hover:bg-surface"
-                )}
-              >
-                <span className="flex min-w-0 items-center gap-2.5">
-                  <span
-                    aria-hidden="true"
-                    className={cn(
-                      "h-5 w-5 shrink-0 rounded-full border border-navy/15 shadow-[inset_0_1px_1px_rgba(255,255,255,0.6),0_1px_2px_rgba(14,24,40,0.12)]",
-                      finish.swatchClass
-                    )}
-                  />
-                  <span className="min-w-0 leading-snug">
-                    <span className={cn("block truncate", checked ? "font-semibold text-navy" : "font-semibold text-ink")}>
-                      {finish.label}
-                    </span>
-                    <span className="block text-xs leading-tight text-muted">
-                      {finish.description}
-                    </span>
-                  </span>
-                </span>
-                <span className="tabular inline-flex shrink-0 items-center gap-1 text-xs font-medium text-muted">
-                  {checked && <Check className="h-3 w-3 text-navy" strokeWidth={2.5} aria-hidden="true" />}
-                  {count}
-                </span>
-              </button>
-            );
-          })}
-        </div>
-      </AccordionSection>
+                </button>
+              );
+            })}
+          </div>
+        </AccordionSection>
+      )}
 
       {/* Price Range */}
       <AccordionSection title="Price range" defaultOpen activeCount={priceActive ? 1 : 0}>

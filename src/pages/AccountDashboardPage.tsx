@@ -31,9 +31,9 @@ import { fetchMyRecentOrders } from "@/lib/api/tracking";
 import {
   fetchAdminOrders,
   fetchAdminOverview,
+  formatPermissionLabel,
   formatRoleLabel,
   isStaffRole,
-  type Permission,
 } from "@/lib/api/admin";
 import { formatZoneEta, getActiveHubZones, productQueryKey } from "@/lib/api/catalogMeta";
 import { cn, formatMoney } from "@/lib/utils";
@@ -44,23 +44,6 @@ import { QuickReorderSection } from "@/features/orders/QuickReorderSection";
 import { useOrderTracking } from "@/features/orders/OrderTrackingContext";
 import { useCart } from "@/features/checkout/CartContext";
 import { useWishlist } from "@/features/wishlist/WishlistContext";
-
-const STAFF_PERMISSION_LABELS: Partial<Record<Permission, string>> = {
-  "orders.read": "Read all Dhaka storefront orders",
-  "orders.note": "Add order notes and follow-ups",
-  "tickets.manage": "Handle customer support tickets",
-  "customers.read": "View customer profiles & Circle subscribers",
-  "refunds.request": "Submit refund requests",
-  "catalog.write": "Update product pricing, tags & availability",
-  "inventory.write": "Adjust live stock quantities & thresholds",
-  "orders.fulfill": "Advance order fulfillment milestones",
-  "bundles.manage": "Manage curated bundles & Dhaka delivery zones",
-  "staff.view": "View store revenue & operational SLA metrics",
-  "users.manage": "Manage team accounts and invitations",
-  "roles.manage": "Assign role presets and custom capabilities",
-  "settings.write": "Configure storefront operational settings",
-  "audit.read": "Review immutable activity audit logs",
-};
 
 function getInitials(name: string): string {
   return name
@@ -106,14 +89,24 @@ export function AccountDashboardPage() {
     retry: false,
   });
 
-  // Staff operational queries (strictly gated by RBAC permissions)
+  // Staff operational queries (strictly gated by canonical RBAC permissions)
   const canOverview = Boolean(
-    staff && user && accessToken && (hasPermission("analytics:read") || hasPermission("orders:read:all"))
+    staff && user && accessToken && (hasPermission("staff.view") || hasPermission("orders.read"))
   );
-  const canOrders = Boolean(staff && user && accessToken && hasPermission("orders:read:all"));
-  const canCatalog = Boolean(staff && user && accessToken && hasPermission("catalog:write"));
-  const canAnalytics = hasPermission("analytics:read");
-  const canUsers = hasPermission("users:read");
+  const canExecutive = Boolean(
+    staff && user && accessToken && hasPermission("analytics.executive.view")
+  );
+  const canOrders = Boolean(staff && user && accessToken && hasPermission("orders.read"));
+  const canCatalog = Boolean(
+    staff &&
+      user &&
+      accessToken &&
+      (hasPermission("catalog.write") || hasPermission("inventory.write"))
+  );
+  const canZones = Boolean(staff && user && accessToken && hasPermission("bundles.manage"));
+  const canAnalytics =
+    hasPermission("analytics.executive.view") || hasPermission("finance.transactions.view");
+  const canUsers = hasPermission("users.manage");
 
   const staffOverviewQuery = useQuery({
     queryKey: ["admin-overview", tenantId, user?.userId, user?.role],
@@ -200,11 +193,18 @@ export function AccountDashboardPage() {
       description: string;
       icon: typeof BarChart3;
     }> = [];
-    if (canOverview) {
+    if (canExecutive) {
+      consoleShortcuts.push({
+        to: "/admin?tab=executive",
+        label: "Executive BI",
+        description: "Cross-department performance & approvals",
+        icon: BarChart3,
+      });
+    } else if (canOverview) {
       consoleShortcuts.push({
         to: "/admin?tab=overview",
-        label: "Analytics & Overview",
-        description: "Revenue, order volume & role counts",
+        label: "Department Overview",
+        description: "Live SLA metrics & quick jumps",
         icon: BarChart3,
       });
     }
@@ -219,10 +219,12 @@ export function AccountDashboardPage() {
     if (canCatalog) {
       consoleShortcuts.push({
         to: "/admin?tab=catalog",
-        label: "Catalog & Inventory",
+        label: hasPermission("catalog.write") ? "Commercial & Catalog" : "Stock & Warehouse",
         description: "Edit SKU prices, tags, barcodes & stock",
         icon: Package,
       });
+    }
+    if (canZones) {
       consoleShortcuts.push({
         to: "/admin?tab=zones",
         label: "Dhaka Delivery Zones",
@@ -303,70 +305,87 @@ export function AccountDashboardPage() {
             </div>
           </div>
 
-          {/* 4 Live Operational KPI Cards */}
-          <dl className="mt-6 grid grid-cols-2 gap-3 border-t border-line pt-5 sm:grid-cols-4">
+          {/* Role-Scoped Operational KPI Cards */}
+          <dl className="mt-6 grid grid-cols-1 gap-3 border-t border-line pt-5 sm:grid-cols-2 lg:grid-cols-4">
             <div className="rounded-xl border border-line bg-cream/55 px-4 py-3">
               <dt className="flex items-center gap-1.5 text-xs font-medium text-secondary">
                 <BarChart3 className="h-3.5 w-3.5 text-navy" strokeWidth={1.75} aria-hidden="true" />
-                {canAnalytics ? "Store revenue" : "Pending dispatch"}
+                {canAnalytics ? "Store revenue" : "Authorised modules"}
               </dt>
               <dd className="tabular mt-1 font-serif text-2xl font-medium text-ink">
                 {canAnalytics
                   ? overview?.totalRevenue != null
                     ? formatMoney(overview.totalRevenue, tenant.currencySymbol)
                     : "…"
-                  : overview
-                    ? overview.pendingOrders
-                    : "…"}
+                  : consoleShortcuts.length}
               </dd>
             </div>
 
-            <div className="rounded-xl border border-line bg-cream/55 px-4 py-3">
-              <dt className="flex items-center gap-1.5 text-xs font-medium text-secondary">
-                <ShoppingBag className="h-3.5 w-3.5 text-navy" strokeWidth={1.75} aria-hidden="true" />
-                Storefront orders
-              </dt>
-              <dd className="tabular mt-1 flex items-baseline gap-2">
-                <span className="font-serif text-2xl font-medium text-ink">
-                  {overview ? overview.totalOrders : "…"}
-                </span>
-                {overview && (
-                  <span className="text-xs font-medium text-secondary">
-                    {overview.pendingOrders} active
+            {canOrders && (
+              <div className="rounded-xl border border-line bg-cream/55 px-4 py-3">
+                <dt className="flex items-center gap-1.5 text-xs font-medium text-secondary">
+                  <ShoppingBag className="h-3.5 w-3.5 text-navy" strokeWidth={1.75} aria-hidden="true" />
+                  Storefront orders
+                </dt>
+                <dd className="tabular mt-1 flex items-baseline gap-2">
+                  <span className="font-serif text-2xl font-medium text-ink">
+                    {overview ? overview.totalOrders : "…"}
                   </span>
-                )}
-              </dd>
-            </div>
+                  {overview && (
+                    <span className="text-xs font-medium text-secondary">
+                      {overview.pendingOrders} active
+                    </span>
+                  )}
+                </dd>
+              </div>
+            )}
 
-            <div className="rounded-xl border border-line bg-cream/55 px-4 py-3">
-              <dt className="flex items-center gap-1.5 text-xs font-medium text-secondary">
-                <Package className="h-3.5 w-3.5 text-navy" strokeWidth={1.75} aria-hidden="true" />
-                Catalog stock
-              </dt>
-              <dd className="tabular mt-1 flex items-baseline gap-2">
-                <span className="font-serif text-2xl font-medium text-ink">
-                  {overview ? `${overview.inStockCount}/${overview.totalProducts}` : "…"}
-                </span>
-                {overview && overview.outOfStockCount > 0 ? (
-                  <span className="text-xs font-semibold text-danger">
-                    {overview.outOfStockCount} out
+            {canCatalog && (
+              <div className="rounded-xl border border-line bg-cream/55 px-4 py-3">
+                <dt className="flex items-center gap-1.5 text-xs font-medium text-secondary">
+                  <Package className="h-3.5 w-3.5 text-navy" strokeWidth={1.75} aria-hidden="true" />
+                  Catalog stock
+                </dt>
+                <dd className="tabular mt-1 flex items-baseline gap-2">
+                  <span className="font-serif text-2xl font-medium text-ink">
+                    {overview ? `${overview.inStockCount}/${overview.totalProducts}` : "…"}
                   </span>
-                ) : (
-                  <span className="text-xs font-medium text-secondary">in stock</span>
-                )}
-              </dd>
-            </div>
+                  {overview && overview.outOfStockCount > 0 ? (
+                    <span className="text-xs font-semibold text-danger">
+                      {overview.outOfStockCount} out
+                    </span>
+                  ) : (
+                    <span className="text-xs font-medium text-secondary">in stock</span>
+                  )}
+                </dd>
+              </div>
+            )}
+
+            {canZones && (
+              <div className="rounded-xl border border-line bg-cream/55 px-4 py-3">
+                <dt className="flex items-center gap-1.5 text-xs font-medium text-secondary">
+                  <MapPin className="h-3.5 w-3.5 text-navy" strokeWidth={1.75} aria-hidden="true" />
+                  Dhaka special zones
+                </dt>
+                <dd className="tabular mt-1 flex items-baseline gap-2">
+                  <span className="font-serif text-2xl font-medium text-ink">
+                    {activeZones.length}/{totalZones}
+                  </span>
+                  <span className="text-xs font-medium text-secondary">active</span>
+                </dd>
+              </div>
+            )}
 
             <div className="rounded-xl border border-line bg-cream/55 px-4 py-3">
               <dt className="flex items-center gap-1.5 text-xs font-medium text-secondary">
-                <MapPin className="h-3.5 w-3.5 text-navy" strokeWidth={1.75} aria-hidden="true" />
-                Dhaka special zones
+                <ShieldCheck className="h-3.5 w-3.5 text-navy" strokeWidth={1.75} aria-hidden="true" />
+                Active capabilities
               </dt>
               <dd className="tabular mt-1 flex items-baseline gap-2">
                 <span className="font-serif text-2xl font-medium text-ink">
-                  {activeZones.length}/{totalZones}
+                  {user.permissions.filter((p) => p.includes(".")).length}
                 </span>
-                <span className="text-xs font-medium text-secondary">active</span>
+                <span className="text-xs font-medium text-secondary">scoped</span>
               </dd>
             </div>
           </dl>
@@ -534,8 +553,8 @@ export function AccountDashboardPage() {
               </section>
             )}
 
-            {/* Dhaka Special-Zone Dispatch Overview (Manager / Admin) */}
-            {canCatalog && (
+            {/* Dhaka Special-Zone Dispatch Overview (Logistics / Owner) */}
+            {canZones && (
               <section
                 aria-labelledby="staff-zones-heading"
                 data-testid="staff-dhaka-zones"
@@ -627,7 +646,7 @@ export function AccountDashboardPage() {
                             strokeWidth={2.2}
                             aria-hidden="true"
                           />
-                          <span>{STAFF_PERMISSION_LABELS[perm] ?? perm}</span>
+                          <span>{formatPermissionLabel(perm)}</span>
                         </li>
                       ))}
                     </ul>

@@ -17,6 +17,8 @@ import type { RestockAlertConfirmationDto } from "@/lib/api/restockAlerts";
 import { ApiProblemError } from "@/lib/api/problemDetails";
 import {
   CATEGORIES,
+  getActiveHubZones,
+  getMinActiveZoneFee,
   getProductAvailableQty,
   getProductStockStatus,
   productQueryKey,
@@ -320,9 +322,14 @@ export function ProductDetailPage() {
             currentPrice={product.price}
           />
 
-          <p className="tabular mt-5 border-t border-line pt-4 text-xs leading-relaxed text-muted">
-            Fulfilled by {tenant.name}. Standard delivery from{" "}
-            {formatMoney(tenant.deliveryFees.insideMetro, tenant.currencySymbol)}.
+          <p
+            data-testid="pdp-hub-fulfillment"
+            className="tabular mt-5 border-t border-line pt-4 text-xs leading-relaxed text-muted"
+          >
+            Dispatched from {tenant.hub.name} across {getActiveHubZones(tenant).length} active{" "}
+            {getActiveHubZones(tenant).length === 1 ? "special zone" : "special zones"} from{" "}
+            {formatMoney(getMinActiveZoneFee(tenant), tenant.currencySymbol)} · Same-day cutoff{" "}
+            {tenant.hub.sameDayCutoff}.
           </p>
 
           <div className="mt-4 rounded-xl border border-line bg-surface/80 p-4">

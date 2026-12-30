@@ -15,7 +15,12 @@ import {
 } from "lucide-react";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
-import { CATEGORIES, type Product } from "@/lib/api/catalogMeta";
+import {
+  CATEGORIES,
+  getActiveHubZones,
+  getMinActiveZoneFee,
+  type Product,
+} from "@/lib/api/catalogMeta";
 import { fetchProductReviews } from "@/lib/api/reviews";
 import { cn, formatMoney } from "@/lib/utils";
 import { resolveProductImageUrl } from "@/lib/mediaAssets";
@@ -167,13 +172,15 @@ export function ProductQuickViewModal({
                 <p className="tabular flex items-center gap-2">
                   <Truck className="h-3.5 w-3.5 shrink-0 text-navy" strokeWidth={1.7} aria-hidden="true" />
                   <span>
-                    Same-day dispatch via {tenant.name} from{" "}
-                    {formatMoney(tenant.deliveryFees.insideMetro, tenant.currencySymbol)}
+                    Dispatched from {tenant.hub.name} · {getActiveHubZones(tenant).length} special{" "}
+                    {getActiveHubZones(tenant).length === 1 ? "zone" : "zones"} from{" "}
+                    {formatMoney(getMinActiveZoneFee(tenant), tenant.currencySymbol)} · Cutoff{" "}
+                    {tenant.hub.sameDayCutoff}
                   </span>
                 </p>
                 <p className="flex items-center gap-2">
                   <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-navy" strokeWidth={1.7} aria-hidden="true" />
-                  <span>Curated authentic parcel · 7-day return protection</span>
+                  <span>Curated authentic products · 7-day return protection</span>
                 </p>
               </div>
             </div>
